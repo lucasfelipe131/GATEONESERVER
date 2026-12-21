@@ -302,6 +302,9 @@ são conferidos novamente antes de cada tentativa de envio.
 Pedir saída ou trocar o telefone revoga a autorização de marketing de forma
 durável. Voltar a conversar ou restaurar o telefone anterior não a concede
 novamente; é necessário registrar um novo consentimento explícito.
+Telefones presentes em mais de um cadastro, mesmo com ou sem o prefixo `+`, ficam
+fora do público até que a duplicidade seja resolvida. Essa condição também é
+conferida antes do envio de uma campanha já aprovada.
 
 O despacho fica **desabilitado por padrão**. Para uma publicação autorizada, a
 migration aditiva `0010_whatsapp_campaigns.sql` precisa estar aplicada e o serviço
@@ -319,11 +322,16 @@ A chave de ativação não é modificável pelo público nem pela IA. A pausa gl
 continua bloqueando envios. Aprovar uma campanha exige confirmação da senha do
 administrador e uma prévia atual. A integração consulta a Meta para validar o
 template aprovado na categoria MARKETING; campanhas não usam o transporte QR.
+O número remetente precisa pertencer à mesma conta comercial usada para conferir
+o modelo. Esse vínculo é consultado na Meta na prévia, na aprovação e antes do
+envio, evitando usar um modelo homônimo de outra conta.
 
 A fila própria no PostgreSQL preserva as mensagens de atendimento e cobrança.
 Tentativas com resultado incerto ficam em revisão e não são reenviadas
 automaticamente. O retorno de um ID da Meta indica aceitação do envio, não
 comprova entrega ou leitura no aparelho.
+Todas as campanhas que permanecem na fila ficam visíveis para acompanhamento e
+cancelamento, junto ao histórico recente de rascunhos e campanhas encerradas.
 
 Use somente clientes fictícios e transporte simulado nos testes locais. Uma
 publicação e o primeiro envio real exigem conferir o ambiente, os destinatários,

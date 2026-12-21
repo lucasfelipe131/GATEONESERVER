@@ -11,11 +11,13 @@ const reasonNames = {
   OUTSIDE_SEGMENT: 'Fora do público selecionado', CUSTOMER_CANCELLED: 'Cliente cancelado',
   PHONE_INVALID: 'Telefone inválido', GLOBAL_OPT_OUT: 'Cliente pediu saída',
   MARKETING_CONSENT_REQUIRED: 'Sem autorização para marketing', CONSENT_PHONE_CHANGED: 'Telefone alterado',
-  DUPLICATE_PHONE: 'Telefone já incluído no público', WHATSAPP_LIVE_REQUIRED: 'WhatsApp ainda não está no modo de envio real',
+  DUPLICATE_PHONE: 'Telefone em mais de um cadastro', WHATSAPP_LIVE_REQUIRED: 'WhatsApp ainda não está no modo de envio real',
   WHATSAPP_ACCESS_TOKEN_REQUIRED: 'Conexão oficial do WhatsApp pendente',
   WHATSAPP_PHONE_NUMBER_ID_REQUIRED: 'Número comercial do WhatsApp pendente',
   WHATSAPP_BUSINESS_ACCOUNT_ID_REQUIRED: 'Conta comercial do WhatsApp pendente',
   WHATSAPP_GRAPH_VERSION_REQUIRED: 'Conexão oficial do WhatsApp pendente',
+  CAMPAIGN_SENDER_MISMATCH: 'O número de envio não pertence à conta comercial configurada',
+  CAMPAIGN_SENDER_UNAVAILABLE: 'Não foi possível conferir o número comercial no WhatsApp',
   CAMPAIGN_TEMPLATE_UNAVAILABLE: 'Não foi possível conferir o modelo no WhatsApp',
   CAMPAIGN_TEMPLATE_NOT_FOUND: 'Modelo não encontrado',
   CAMPAIGN_TEMPLATE_NOT_APPROVED_MARKETING: 'O modelo precisa estar aprovado na categoria Marketing',
@@ -119,7 +121,7 @@ export function createCampaigns({
         : 'Confira a conexão e valide o modelo na prévia antes de aprovar.';
       target.className = 'campaign-notice';
     } else {
-      target.textContent = 'Conexão disponível. O envio exige a prévia do público e a aprovação de cada campanha.';
+      target.textContent = 'Configuração preenchida. Confira o número e o modelo na prévia antes de aprovar a campanha.';
       target.className = 'campaign-notice campaign-notice-ready';
     }
   }

@@ -35,6 +35,8 @@ const messages = {
   CAMPAIGN_TEMPLATE_NOT_APPROVED_MARKETING: 'O modelo precisa estar aprovado para marketing no WhatsApp.',
   CAMPAIGN_TEMPLATE_NOT_FOUND: 'O modelo não foi encontrado para o idioma escolhido.',
   CAMPAIGN_TEMPLATE_UNAVAILABLE: 'Não foi possível conferir o modelo no WhatsApp. Tente novamente.',
+  CAMPAIGN_SENDER_MISMATCH: 'O número de envio não pertence à conta comercial configurada. Confira a conexão.',
+  CAMPAIGN_SENDER_UNAVAILABLE: 'Não foi possível conferir o número comercial no WhatsApp. Tente novamente.',
   CAMPAIGN_TEMPLATE_UNSUPPORTED: 'Use um modelo de texto com campos apenas no corpo da mensagem.',
   CAMPAIGN_TEMPLATE_PARAMETERS_MISMATCH: 'Os valores informados não correspondem aos campos do modelo.',
   CAMPAIGN_NOT_DRAFT: 'Esta campanha já saiu de rascunho. Atualize a lista para conferir o estado.',

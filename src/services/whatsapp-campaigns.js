@@ -66,9 +66,12 @@ export class WhatsAppCampaigns {
   }
 
   async list() {
-    const rows = (await this.db.query(`SELECT c.*,COALESCE((SELECT jsonb_object_agg(s.status,s.n)
+    const rows = (await this.db.query(`WITH visible AS (
+      SELECT * FROM whatsapp_campaigns WHERE status='QUEUED'
+      UNION ALL (SELECT * FROM whatsapp_campaigns WHERE status<>'QUEUED' ORDER BY created_at DESC,id LIMIT 100)
+      ) SELECT c.*,COALESCE((SELECT jsonb_object_agg(s.status,s.n)
       FROM (SELECT status,count(*)::int AS n FROM whatsapp_campaign_deliveries WHERE campaign_id=c.id GROUP BY status) s),'{}'::jsonb) AS counts
-      FROM whatsapp_campaigns c ORDER BY c.created_at DESC,c.id LIMIT 100`)).rows;
+      FROM visible c ORDER BY CASE WHEN c.status='QUEUED' THEN 0 ELSE 1 END,c.created_at DESC,c.id`)).rows;
     return { items: rows.map(campaignView), readiness: await this.readiness() };
   }
 
@@ -112,7 +115,40 @@ export class WhatsAppCampaigns {
     });
   }
 
+  async assertSenderMembership() {
+    const configured = sender(this.config);
+    if (!/^\d+$/.test(configured.phoneNumberId) || !/^\d+$/.test(configured.businessAccountId) ||
+        !/^v\d+\.\d+$/.test(String(this.config.WHATSAPP_GRAPH_VERSION || ''))) throw fail('CAMPAIGN_SENDER_UNAVAILABLE');
+    const signal = AbortSignal.timeout(10_000), seen = new Set();
+    let cursor = null;
+    for (let page=0;page<10;page++) {
+      // Only an opaque cursor is reused. A provider-supplied next URL never
+      // controls the host, path, credentials or other request parameters.
+      const url = new URL(`https://graph.facebook.com/${this.config.WHATSAPP_GRAPH_VERSION}/${configured.businessAccountId}/phone_numbers`);
+      url.search = new URLSearchParams({fields:'id',limit:'100',...(cursor?{after:cursor}:{})}).toString();
+      let response, body;
+      try {
+        response = await this.fetchImpl(url.toString(),{method:'GET',redirect:'error',signal,headers:{Authorization:`Bearer ${this.config.WHATSAPP_ACCESS_TOKEN}`}});
+        body = await response.json();
+      } catch { throw fail('CAMPAIGN_SENDER_UNAVAILABLE'); }
+      if (!response.ok || !Array.isArray(body?.data) || body.data.length>100 || body.data.some(item=>
+        !item || typeof item!=='object' || typeof item.id!=='string' || !/^\d+$/.test(item.id))) throw fail('CAMPAIGN_SENDER_UNAVAILABLE');
+      const paging = body.paging;
+      if (paging !== undefined && (!paging || typeof paging!=='object' || Array.isArray(paging))) throw fail('CAMPAIGN_SENDER_UNAVAILABLE');
+      if (paging?.cursors !== undefined && (!paging.cursors || typeof paging.cursors!=='object' || Array.isArray(paging.cursors))) throw fail('CAMPAIGN_SENDER_UNAVAILABLE');
+      const hasNext = paging?.next !== undefined;
+      const after = paging?.cursors?.after;
+      if (hasNext && (typeof paging.next!=='string' || !paging.next || typeof after!=='string' || !after || after.length>2048 || /[\u0000-\u001f\u007f]/.test(after))) throw fail('CAMPAIGN_SENDER_UNAVAILABLE');
+      if (body.data.some(item=>item.id===configured.phoneNumberId)) return;
+      if (!hasNext) throw fail('CAMPAIGN_SENDER_MISMATCH');
+      if (seen.has(after)) throw fail('CAMPAIGN_SENDER_UNAVAILABLE');
+      seen.add(after);cursor=after;
+    }
+    throw fail('CAMPAIGN_SENDER_UNAVAILABLE');
+  }
+
   async template(campaign) {
+    await this.assertSenderMembership();
     const url = new URL(`https://graph.facebook.com/${this.config.WHATSAPP_GRAPH_VERSION}/${this.config.WHATSAPP_BUSINESS_ACCOUNT_ID}/message_templates`);
     url.search = new URLSearchParams({ name:campaign.template_name,fields:'id,name,status,category,language,components,parameter_format',limit:'100' }).toString();
     let response, body;
@@ -120,7 +156,7 @@ export class WhatsAppCampaigns {
       response = await this.fetchImpl(url.toString(),{method:'GET',redirect:'error',signal:AbortSignal.timeout(10_000),headers:{Authorization:`Bearer ${this.config.WHATSAPP_ACCESS_TOKEN}`}});
       body = await response.json();
     } catch { throw fail('CAMPAIGN_TEMPLATE_UNAVAILABLE'); }
-    if (!response.ok || !Array.isArray(body.data)) throw fail('CAMPAIGN_TEMPLATE_UNAVAILABLE');
+    if (!response.ok || !Array.isArray(body?.data)) throw fail('CAMPAIGN_TEMPLATE_UNAVAILABLE');
     const matches = body.data.filter(item => item.name === campaign.template_name && item.language === campaign.language);
     if (matches.length !== 1) throw fail('CAMPAIGN_TEMPLATE_NOT_FOUND');
     const template = matches[0];
@@ -151,20 +187,23 @@ export class WhatsAppCampaigns {
       (SELECT max(s.expires_on)::text FROM subscriptions s WHERE s.customer_id=c.id AND s.status IN ('active','late','suspended')) AS expiration,
       m.id AS consent_id,m.whatsapp_e164 AS consent_phone,m.granted,m.revision,m.source,m.evidence
       FROM customers c LEFT JOIN whatsapp_marketing_consents m ON m.customer_id=c.id ORDER BY c.id`)).rows;
-    const recipients = [], excluded = [], reasons = {}, seen = new Set();
+    const recipients = [], excluded = [], reasons = {}, destinations = new Map();
+    for (const customer of customers) {
+      const destination = phone(customer.whatsapp_e164);
+      if (destination) destinations.set(destination,(destinations.get(destination)||0)+1);
+    }
     for (const customer of customers) {
       const destination = phone(customer.whatsapp_e164);
       let reason = null;
-      if (campaign.segment === 'active' && !(customer.status === 'active' && customer.expiration >= today) ||
+      if (!destination) reason = 'PHONE_INVALID';
+      else if (destinations.get(destination)>1) reason = 'DUPLICATE_PHONE';
+      else if (campaign.segment === 'active' && !(customer.status === 'active' && customer.expiration >= today) ||
           campaign.segment === 'expired' && !(customer.expiration && customer.expiration < today)) reason = 'OUTSIDE_SEGMENT';
       else if (customer.status === 'cancelled') reason = 'CUSTOMER_CANCELLED';
-      else if (!destination) reason = 'PHONE_INVALID';
       else if (customer.opt_out_at) reason = 'GLOBAL_OPT_OUT';
       else if (!customer.granted) reason = 'MARKETING_CONSENT_REQUIRED';
       else if (customer.consent_phone !== destination) reason = 'CONSENT_PHONE_CHANGED';
-      else if (seen.has(destination)) reason = 'DUPLICATE_PHONE';
       if (reason) { reasons[reason]=(reasons[reason]||0)+1; excluded.push({customerId:customer.id,phone:destination,reason}); continue; }
-      seen.add(destination);
       recipients.push({customerId:customer.id,phone:destination,name:recipientName(customer.name),consentId:customer.consent_id,
         consentRevision:customer.revision,consentSource:customer.source,consentEvidenceHash:hash(customer.evidence)});
     }
@@ -235,6 +274,12 @@ export class WhatsAppCampaigns {
     if (!customer || customer.status === 'cancelled') return 'CUSTOMER_UNAVAILABLE';
     if (customer.opt_out_at) return 'GLOBAL_OPT_OUT';
     if (phone(customer.whatsapp_e164) !== delivery.whatsapp_e164) return 'CONSENT_PHONE_CHANGED';
+    // Raw UNIQUE values can still have +/whitespace aliases. Count every
+    // current customer, including cancelled or opted-out aliases, with the
+    // same normalization used by preview and the eventual destination.
+    const destinations = (await client.query('SELECT id,whatsapp_e164 FROM customers')).rows
+      .filter(person=>phone(person.whatsapp_e164)===delivery.whatsapp_e164);
+    if (destinations.length!==1 || destinations[0].id!==delivery.customer_id) return 'DUPLICATE_PHONE';
     if (campaign.segment !== 'all') {
       const expiration = (await client.query("SELECT max(expires_on)::text AS expiration FROM subscriptions WHERE customer_id=$1 AND status IN ('active','late','suspended')",[customer.id])).rows[0]?.expiration;
       if (campaign.segment === 'active' && !(customer.status === 'active' && expiration >= this.today()) ||
@@ -258,6 +303,13 @@ export class WhatsAppCampaigns {
     return {processed:true,deliveryId:delivery.id,status,...(errorCode?{reason:errorCode}:{})};
   }
 
+  async deferRead(client, code, delivery = null) {
+    await client.query('UPDATE whatsapp_campaign_dispatch_control SET not_before_at=$1 WHERE id=1',[new Date(this.time().getTime()+60_000)]);
+    if (delivery) await client.query("UPDATE whatsapp_campaign_deliveries SET status='PENDING',started_at=NULL,error_code=$2,updated_at=$3 WHERE id=$1 AND status='SENDING'",
+      [delivery.id,code,this.time()]);
+    return {processed:false,reason:code};
+  }
+
   async processNext() {
     const base = await this.readiness();
     if (!base.ready) return {processed:false,reason:base.missing[0]};
@@ -279,7 +331,7 @@ export class WhatsAppCampaigns {
       let template;
       try { template = await this.template(campaign); }
       catch (error) {
-        if (error.code === 'CAMPAIGN_TEMPLATE_UNAVAILABLE') return {result:{processed:false,reason:error.code}};
+        if (['CAMPAIGN_TEMPLATE_UNAVAILABLE','CAMPAIGN_SENDER_UNAVAILABLE'].includes(error.code)) return {result:await this.deferRead(client,error.code)};
         return {result:await this.finish(client,delivery,'SKIPPED',error.code || 'CAMPAIGN_TEMPLATE_UNAVAILABLE')};
       }
       if (hash(template)!==hash(campaign.approval_snapshot.template)) return {result:await this.finish(client,delivery,'SKIPPED','CAMPAIGN_TEMPLATE_CHANGED')};
@@ -304,12 +356,18 @@ export class WhatsAppCampaigns {
       const readiness = await this.readiness(client);
       const invalid = await this.eligibleDelivery(client,campaign,delivery);
       if (!readiness.ready || invalid) return this.finish(client,delivery,'SKIPPED',invalid || readiness.missing[0]);
+      try { await this.assertSenderMembership(); }
+      catch (error) {
+        if (error.code==='CAMPAIGN_SENDER_UNAVAILABLE') return this.deferRead(client,error.code,delivery);
+        return this.finish(client,delivery,'SKIPPED',error.code || 'CAMPAIGN_SENDER_UNAVAILABLE');
+      }
       const parameters = campaign.body_parameters.map(text=>({type:'text',text:text.replaceAll('{{nome}}',delivery.recipient_snapshot.name)}));
       const payload = {messaging_product:'whatsapp',recipient_type:'individual',to:delivery.whatsapp_e164,type:'template',
         template:{name:campaign.template_name,language:{code:campaign.language},...(parameters.length?{components:[{type:'body',parameters}]}:{})}};
+      const immediateEligibility = await this.eligibleDelivery(client,campaign,delivery);
       const immediateReadiness = await this.readiness(client);
-      if (!immediateReadiness.ready || hash(sender(this.config)) !== hash(campaign.approval_snapshot.sender)) {
-        return this.finish(client,delivery,'SKIPPED',immediateReadiness.missing[0] || 'CAMPAIGN_SENDER_CHANGED');
+      if (!immediateReadiness.ready || immediateEligibility || hash(sender(this.config)) !== hash(campaign.approval_snapshot.sender)) {
+        return this.finish(client,delivery,'SKIPPED',immediateEligibility || immediateReadiness.missing[0] || 'CAMPAIGN_SENDER_CHANGED');
       }
       if (this.time().getTime()-new Date(delivery.started_at).getTime()>=10_000) return this.finish(client,delivery,'SKIPPED','CAMPAIGN_SEND_LEASE_EXPIRED');
       let response, result;

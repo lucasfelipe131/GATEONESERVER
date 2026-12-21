@@ -16,22 +16,34 @@ function adapter(pg) {
 
 test('marketing campaigns use only a mocked Meta provider and preserve financial operations',async t=>{
   const pg = new PGlite({extensions:{pgcrypto}}),db=adapter(pg),actorId=randomUUID();
-  let clock = new Date('2026-10-24T15:00:00Z'), posts=[],gets=0,template,postResult,postError,onGet,sendingCommitted=false,claimDelay=0;
+  let clock = new Date('2026-10-24T15:00:00Z'), posts=[],gets=0,template,postResult,postError,onGet,sendingCommitted=false,claimDelay=0,
+    senderReply,senderCalls=[],templateCalls=0,templateBody,afterClaim=null,activeClient=null;
   const transaction = db.transaction;
   db.transaction = async fn => {
     let reserved=false;
-    const result=await transaction(client=>fn({query:async(sql,params)=>{
-      if (sql.includes("SET status='SENDING'")) reserved=true;
-      return client.query(sql,params);
-    }}));
-    if (reserved) {sendingCommitted=true;clock=new Date(clock.getTime()+claimDelay);}
+    const result=await transaction(async client=>{
+      activeClient=client;
+      try {return await fn({query:async(sql,params)=>{
+        if (sql.includes("SET status='SENDING'")) reserved=true;
+        return client.query(sql,params);
+      }});} finally {activeClient=null;}
+    });
+    if (reserved) {sendingCommitted=true;clock=new Date(clock.getTime()+claimDelay);if(afterClaim)await afterClaim();}
     return result;
   };
   const config={WHATSAPP_CAMPAIGNS_ENABLED:true,GLOBAL_PAUSE:false,WHATSAPP_MODE:'live',WHATSAPP_ACCESS_TOKEN:'synthetic-only',
     WHATSAPP_BUSINESS_ACCOUNT_ID:'111',WHATSAPP_PHONE_NUMBER_ID:'222',WHATSAPP_GRAPH_VERSION:'v23.0',TIMEZONE:'America/Sao_Paulo'};
   const fetchImpl=async(url,options)=>{
-    assert.match(url,/^https:\/\/graph\.facebook\.com\/v23\.0\/(?:111\/message_templates\?|222\/messages$)/);
-    if(options.method==='GET') {gets++;if(onGet)await onGet();return {ok:true,status:200,json:async()=>({data:[template]})};}
+    assert.match(url,/^https:\/\/graph\.facebook\.com\/v23\.0\/(?:111\/(?:message_templates|phone_numbers)\?|222\/messages$)/);
+    if(options.method==='GET') {
+      gets++;if(onGet)await onGet();
+      if(new URL(url).pathname.endsWith('/phone_numbers')) {
+        senderCalls.push({url:new URL(url),signal:options.signal});
+        assert.equal(options.redirect,'error');assert.ok(options.signal instanceof AbortSignal);
+        return senderReply(new URL(url),senderCalls.length);
+      }
+      templateCalls++;return {ok:true,status:200,json:async()=>templateBody===undefined?{data:[template]}:templateBody};
+    }
     assert.equal(options.method,'POST');posts.push(JSON.parse(options.body));
     assert.equal(sendingCommitted,true,'SENDING must commit before a provider POST');
     if(postError)throw postError;
@@ -44,6 +56,8 @@ test('marketing campaigns use only a mocked Meta provider and preserve financial
     await db.query('DELETE FROM customers');await db.query('DELETE FROM plans');await db.query('DELETE FROM system_settings');
     await db.query('UPDATE whatsapp_campaign_dispatch_control SET last_attempt_at=NULL,not_before_at=NULL');
     posts=[];gets=0;postResult=null;postError=null;onGet=null;sendingCommitted=false;claimDelay=0;
+    senderCalls=[];templateCalls=0;templateBody=undefined;afterClaim=null;
+    senderReply=async()=>({ok:true,status:200,json:async()=>({data:[{id:'222'}]})});
     clock=new Date('2026-10-24T15:00:00Z');config.WHATSAPP_CAMPAIGNS_ENABLED=true;config.WHATSAPP_MODE='live';
     config.WHATSAPP_PHONE_NUMBER_ID='222';config.WHATSAPP_BUSINESS_ACCOUNT_ID='111';
     template={id:'333',name:'gate_offer',language:'pt_BR',status:'APPROVED',category:'MARKETING',components:[{type:'BODY',text:'Olá {{1}}, veja as novidades.'}]};
@@ -81,6 +95,73 @@ test('marketing campaigns use only a mocked Meta provider and preserve financial
       config.WHATSAPP_CAMPAIGNS_ENABLED=true;config.WHATSAPP_MODE='simulation';
       assert.equal((await campaigns.processNext()).reason,'WHATSAPP_LIVE_REQUIRED');
       assert.equal((await campaigns.preview(campaign.id)).readiness.ready,false);assert.equal(gets,0);
+    });
+
+    await t.test('approval requires the configured sending number to belong to the template WABA',async()=>{
+      await reset();await consent();const campaign=await draft();
+      senderReply=async()=>({ok:true,status:200,json:async()=>({data:[{id:'999'}]})});
+      const mismatch=await campaigns.preview(campaign.id);
+      assert.equal(mismatch.readiness.ready,false);assert.ok(mismatch.readiness.missing.includes('CAMPAIGN_SENDER_MISMATCH'));
+      assert.equal(templateCalls,0);assert.equal(mismatch.preview.templateText,null);
+      await assert.rejects(campaigns.approve(campaign.id,{previewHash:mismatch.preview.hash},actorId),{code:'CAMPAIGN_SENDER_MISMATCH'});
+      assert.equal(posts.length,0);assert.equal((await statuses(campaign.id)).length,0);
+    });
+
+    await t.test('sender pagination reuses only a cursor on the fixed Graph endpoint',async()=>{
+      await reset();await consent();const campaign=await draft();
+      senderReply=async url=>({ok:true,status:200,json:async()=>url.searchParams.has('after')?{data:[{id:'222'}]}:
+        {data:[{id:'999'}],paging:{cursors:{after:'opaque/cursor+value'},next:'https://attacker.example/steal?access_token=untrusted'}}});
+      const preview=await campaigns.preview(campaign.id);assert.equal(preview.readiness.ready,true);assert.equal(senderCalls.length,2);
+      assert.equal(senderCalls[0].url.searchParams.has('after'),false);
+      assert.equal(senderCalls[1].url.searchParams.get('after'),'opaque/cursor+value');
+      assert.equal(senderCalls[0].signal,senderCalls[1].signal);
+      for(const call of senderCalls){assert.equal(call.url.origin,'https://graph.facebook.com');assert.equal(call.url.pathname,'/v23.0/111/phone_numbers');
+        assert.equal(call.url.searchParams.get('fields'),'id');assert.equal(call.url.searchParams.get('limit'),'100');assert.equal(call.url.searchParams.has('access_token'),false);}
+      assert.equal(templateCalls,1);assert.equal(posts.length,0);
+    });
+
+    await t.test('unavailable, malformed, cyclic and excessive sender pages fail closed before template lookup',async()=>{
+      const body=value=>async()=>({ok:true,status:200,json:async()=>value});
+      const invalid=[async()=>{throw new Error('synthetic timeout');},async()=>({ok:false,status:403,json:async()=>({error:{message:'synthetic'}})}),
+        body({data:null}),body({data:[{id:222}]}),body({data:[{id:'222'}],paging:null}),
+        body({data:[],paging:{next:'https://graph.facebook.com/next'}}),body({data:[],paging:{next:'next',cursors:{after:'bad\ncursor'}}}),
+        body({data:[],paging:{next:'next',cursors:{after:'same-cursor'}}}),
+        async(_url,page)=>({ok:true,status:200,json:async()=>({data:[],paging:{next:'next',cursors:{after:`cursor-${page}`}}})})];
+      for(const reply of invalid){
+        await reset();await consent();senderReply=reply;const campaign=await draft(),preview=await campaigns.preview(campaign.id);
+        assert.equal(preview.readiness.ready,false);assert.ok(preview.readiness.missing.includes('CAMPAIGN_SENDER_UNAVAILABLE'));
+        assert.ok(senderCalls.length<=10);assert.equal(templateCalls,0);assert.equal(posts.length,0);
+      }
+      assert.equal(senderCalls.length,10);
+    });
+
+    await t.test('membership is read again after approval and immediately before the provider POST',async()=>{
+      for(const phase of ['claim','post']) {
+        await reset();await consent();const campaign=await queued();senderCalls=[];
+        senderReply=async(_url,call)=>({ok:true,status:200,json:async()=>({data:[{id:phase==='post'&&call===1?'222':'999'}]})});
+        const result=await campaigns.processNext();assert.equal(result.status,'SKIPPED');assert.equal(result.reason,'CAMPAIGN_SENDER_MISMATCH');
+        assert.equal(senderCalls.length,phase==='post'?2:1);assert.equal(posts.length,0);assert.equal((await statuses(campaign.id))[0].status,'SKIPPED');
+      }
+    });
+
+    await t.test('sender read failures keep deliveries pending and apply a sixty-second read backoff',async()=>{
+      for(const phase of ['claim','post']) {
+        await reset();await consent();const campaign=await queued();senderCalls=[];
+        senderReply=async(_url,call)=>{if(phase==='claim'||call>1)throw new Error('synthetic network failure');return {ok:true,status:200,json:async()=>({data:[{id:'222'}]})};};
+        assert.equal((await campaigns.processNext()).reason,'CAMPAIGN_SENDER_UNAVAILABLE');
+        assert.equal((await statuses(campaign.id))[0].status,'PENDING');assert.equal(posts.length,0);
+        const calls=senderCalls.length;assert.equal((await campaigns.processNext()).reason,'CAMPAIGN_RATE_LIMIT');assert.equal(senderCalls.length,calls);
+        clock=new Date(clock.getTime()+60_000);senderReply=async()=>({ok:true,status:200,json:async()=>({data:[{id:'222'}]})});
+        assert.equal((await campaigns.processNext()).status,'SENT');assert.equal(posts.length,1);
+      }
+    });
+
+    await t.test('null template JSON is a controlled unavailable read and never a delivery attempt',async()=>{
+      await reset();await consent();const campaign=await queued();templateBody=null;
+      const preview=await campaigns.preview(campaign.id);assert.equal(preview.readiness.ready,false);
+      assert.ok(preview.readiness.missing.includes('CAMPAIGN_TEMPLATE_UNAVAILABLE'));
+      assert.equal((await campaigns.processNext()).reason,'CAMPAIGN_TEMPLATE_UNAVAILABLE');
+      assert.equal((await statuses(campaign.id))[0].status,'PENDING');assert.equal(posts.length,0);
     });
 
     await t.test('approval binds the current consent, content and exact audience hash',async()=>{
@@ -133,6 +214,41 @@ test('marketing campaigns use only a mocked Meta provider and preserve financial
         assert.equal((await statuses(campaign.id))[0].status,'SKIPPED');
       }
       const revoked=await campaigns.setConsent(one,{granted:false},actorId);assert.equal(revoked.consent.granted,false);
+    });
+
+    await t.test('every normalized phone alias is excluded regardless of consent, status or opt-out',async()=>{
+      for(const [raw,aliasConsent,optOut,status] of [
+        ['+5511999999101',true,true,'active'],[' +5511999999101 ',true,false,'active'],
+        ['5511999999101 ',false,false,'cancelled'],['\t+5511999999101\t',false,false,'lead']]) {
+        await reset();await consent();const alias=randomUUID();
+        await db.query('INSERT INTO customers(id,name,whatsapp_e164,status) VALUES($1,$2,$3,$4)',[alias,'Alias sintético',raw,status]);
+        if(aliasConsent)await consent(alias);
+        if(optOut)await db.query('UPDATE customers SET opt_out_at=$2 WHERE id=$1',[alias,clock]);
+        const campaign=await draft(),preview=await campaigns.preview(campaign.id);
+        assert.equal(preview.preview.eligible,0);assert.equal(preview.preview.reasons.DUPLICATE_PHONE,2);
+        await assert.rejects(campaigns.approve(campaign.id,{previewHash:preview.preview.hash},actorId),{code:'CAMPAIGN_NO_ELIGIBLE_RECIPIENTS'});
+        assert.equal(posts.length,0);
+      }
+    });
+
+    await t.test('a normalized alias created after approval or after the durable claim blocks delivery',async()=>{
+      for(const phase of ['approved','claimed']) {
+        await reset();await consent();const campaign=await queued(),alias=randomUUID();
+        const addAlias=()=>db.query("INSERT INTO customers(id,name,whatsapp_e164,status,opt_out_at) VALUES($1,'Alias retirado',' +5511999999101 ','cancelled',$2)",[alias,clock]);
+        if(phase==='approved')await addAlias();else afterClaim=addAlias;
+        const result=await campaigns.processNext();assert.equal(result.status,'SKIPPED');assert.equal(result.reason,'DUPLICATE_PHONE');
+        assert.equal(posts.length,0);assert.equal((await statuses(campaign.id))[0].status,'SKIPPED');
+      }
+    });
+
+    await t.test('an alias inserted during the final sender read is rechecked before the POST',async()=>{
+      await reset();await consent();const campaign=await queued();senderCalls=[];
+      senderReply=async(_url,call)=>{
+        if(call===2)await activeClient.query("INSERT INTO customers(name,whatsapp_e164,status,opt_out_at) VALUES('Alias durante consulta','+5511999999101','cancelled',$1)",[clock]);
+        return {ok:true,status:200,json:async()=>({data:[{id:'222'}]})};
+      };
+      assert.equal((await campaigns.processNext()).reason,'DUPLICATE_PHONE');
+      assert.equal(senderCalls.length,2);assert.equal((await statuses(campaign.id))[0].status,'SKIPPED');assert.equal(posts.length,0);
     });
 
     await t.test('sender phone and WABA changes invalidate the approved sender snapshot',async()=>{
@@ -256,6 +372,20 @@ test('marketing campaigns use only a mocked Meta provider and preserve financial
       assert.equal((await campaigns.processNext()).reason,'CAMPAIGN_APPROVAL_INTEGRITY');assert.equal(posts.length,0);
       await reset();await consent();await queued();template.components[0].text='Outro conteúdo {{1}}';
       assert.equal((await campaigns.processNext()).reason,'CAMPAIGN_TEMPLATE_CHANGED');assert.equal(posts.length,0);
+    });
+
+    await t.test('all queued campaigns remain visible and cancellable ahead of a limited history',async()=>{
+      await reset();await consent();const old=await queued();
+      await db.query(`INSERT INTO whatsapp_campaigns(name,template_name,language,body_parameters,segment,created_by,created_at)
+        SELECT 'Novo rascunho '||n,'gate_offer','pt_BR','[]'::jsonb,'all',$1,$2 FROM generate_series(1,101) n`,[actorId,new Date(clock.getTime()+1000)]);
+      const first=await campaigns.list();assert.equal(first.items.length,101);assert.equal(first.items[0].id,old.id);
+      assert.equal(first.items.filter(item=>item.status==='DRAFT').length,100);
+      await campaigns.cancel(old.id,actorId);assert.equal((await statuses(old.id))[0].status,'SKIPPED');
+      assert.equal((await campaigns.processNext()).processed,false);assert.equal(posts.length,0);
+      await db.query(`INSERT INTO whatsapp_campaigns(name,template_name,language,body_parameters,segment,status,created_by,created_at,scheduled_at)
+        SELECT 'Fila sintética '||n,'gate_offer','pt_BR','[]'::jsonb,'all','QUEUED',$1,$2,$2 FROM generate_series(1,105) n`,[actorId,clock]);
+      const all=await campaigns.list();assert.equal(all.items.filter(item=>item.status==='QUEUED').length,105);
+      assert.equal(all.items.length,205);assert.equal(all.items.slice(0,105).every(item=>item.status==='QUEUED'),true);
     });
 
     assert.deepEqual(await financial(),before);
