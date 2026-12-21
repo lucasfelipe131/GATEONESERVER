@@ -1,5 +1,6 @@
 import { createCommandCenter } from './command-center.js';
 import { createNavigation } from './navigation.js';
+import { createCampaigns } from './campaigns.js';
 
 const state = {
   user: null,
@@ -76,6 +77,7 @@ function showApp() {
   $('#appShell').classList.remove('hidden');
   $('#adminName').textContent = state.user.name.split(/\s+/)[0];
   $('#avatar').textContent = state.user.name.slice(0, 1).toUpperCase();
+  campaigns.updateAccess();
 }
 
 const titles = {
@@ -86,14 +88,25 @@ const titles = {
   charges: ['APROVAÇÃO E PIX', 'Cobranças'],
   renewals: ['AUTOMAÇÃO BITPANEL', 'Renovações'],
   leads: ['VENDAS AUTOMÁTICAS', 'Captação'],
+  campaigns: ['COMUNICAÇÃO COM CLIENTES', 'Campanhas'],
   assistant: ['INTELIGÊNCIA OPERACIONAL', 'Assistente IA'],
   settings: ['SEGURANÇA E INTEGRAÇÕES', 'Configurações']
 };
 
 const commandCenter=createCommandCenter({api,navigate,canManage:()=>state.user?.role==='admin'});
 const navigation = createNavigation();
+const hasCampaignCapability = (capability) => Array.isArray(state.user?.capabilities)
+  ? state.user.capabilities.includes(capability)
+  : state.user?.role === 'admin';
+const campaigns = createCampaigns({
+  api,
+  toast,
+  canRead: () => hasCampaignCapability('campaign.read'),
+  canManage: () => hasCampaignCapability('campaign.manage')
+});
 
 async function navigate(page) {
+  if (page === 'campaigns' && !hasCampaignCapability('campaign.read')) return;
   $$('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.page === page));
   $$('.page').forEach((panel) => panel.classList.toggle('active', panel.dataset.pagePanel === page));
   $('#pageEyebrow').textContent = titles[page][0];
@@ -108,6 +121,7 @@ async function navigate(page) {
   if (page === 'charges') await loadCharges();
   if (page === 'renewals') await loadRenewals();
   if (page === 'leads') await loadLeads();
+  if (page === 'campaigns') await campaigns.load();
   if (page === 'assistant') await loadAssistant();
   if (page === 'settings') await loadSettings();
 }

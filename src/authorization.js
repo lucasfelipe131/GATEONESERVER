@@ -23,6 +23,8 @@ export const CAPABILITIES = Object.freeze({
   RENEWAL_APPROVE: 'renewal.approve',
   PROVISIONING_READ: 'provisioning.read',
   CRM_READ: 'crm.read',
+  CAMPAIGN_READ: 'campaign.read',
+  CAMPAIGN_MANAGE: 'campaign.manage',
   IDENTITY_READ: 'identity.read',
   IDENTITY_RESOLVE: 'identity.resolve',
   SETTINGS_READ: 'settings.read',

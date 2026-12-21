@@ -288,7 +288,49 @@ recuperadas automaticamente a cada cinco minutos. No WhatsApp QR, os avisos de
 vencimento usam um link seguro do Checkout e a confirmação final volta pelo
 mesmo número conectado.
 
-## Assistente de IA
+## Campanhas de WhatsApp
+
+O painel inclui a seção **Campanhas** para administradores. Crie um rascunho com
+o nome de um template de marketing, idioma, segmento e parâmetros de corpo. A
+variável `{{nome}}` usa o nome do cliente. Gere a prévia para conferir o público,
+os motivos de exclusão e as amostras antes de aprovar o agendamento.
+
+O consentimento de marketing é registrado separadamente, com origem e evidência,
+e vinculado ao telefone autorizado. A autorização para cobranças não concede
+marketing. A retirada de consentimento, o bloqueio geral e a troca de telefone
+são conferidos novamente antes de cada tentativa de envio.
+Pedir saída ou trocar o telefone revoga a autorização de marketing de forma
+durável. Voltar a conversar ou restaurar o telefone anterior não a concede
+novamente; é necessário registrar um novo consentimento explícito.
+
+O despacho fica **desabilitado por padrão**. Para uma publicação autorizada, a
+migration aditiva `0010_whatsapp_campaigns.sql` precisa estar aplicada e o serviço
+web e o worker precisam usar as mesmas configurações protegidas:
+
+```text
+WHATSAPP_CAMPAIGNS_ENABLED=true
+WHATSAPP_MODE=live
+WHATSAPP_BUSINESS_ACCOUNT_ID=<ID da conta WhatsApp Business>
+WHATSAPP_PHONE_NUMBER_ID=<ID do número comercial>
+WHATSAPP_ACCESS_TOKEN=<token protegido com permissões de templates e mensagens>
+```
+
+A chave de ativação não é modificável pelo público nem pela IA. A pausa global
+continua bloqueando envios. Aprovar uma campanha exige confirmação da senha do
+administrador e uma prévia atual. A integração consulta a Meta para validar o
+template aprovado na categoria MARKETING; campanhas não usam o transporte QR.
+
+A fila própria no PostgreSQL preserva as mensagens de atendimento e cobrança.
+Tentativas com resultado incerto ficam em revisão e não são reenviadas
+automaticamente. O retorno de um ID da Meta indica aceitação do envio, não
+comprova entrega ou leitura no aparelho.
+
+Use somente clientes fictícios e transporte simulado nos testes locais. Uma
+publicação e o primeiro envio real exigem conferir o ambiente, os destinatários,
+o consentimento e o conteúdo aprovado. Este módulo não habilita renovações ou
+altera as regras de confirmação de pagamento do Mercado Pago/BitPanel.
+
+## Configuração do assistente de IA
 
 Em **Configurações → OpenAI**, salve a chave da API e o modelo. Depois ative
 separadamente:

@@ -35,6 +35,8 @@ import { encryptSecret } from './security.js';
 import { createBusinessEvent } from './core/events.js';
 import { appendOutboxEvent } from './core/outbox.js';
 import { startStagingOutbox } from './services/staging-outbox.js';
+import { WhatsAppCampaigns } from './services/whatsapp-campaigns.js';
+import { startCampaignPump } from './services/whatsapp-campaign-runtime.js';
 
 const config = loadConfig();
 const db = createDb(config.DATABASE_URL, { ssl: config.DATABASE_SSL });
@@ -673,6 +675,9 @@ async function recoverAutomaticCharges() {
 
 async function start() {
   await verifyDatabaseReady(db);
+  const campaignPump = config.WHATSAPP_CAMPAIGNS_ENABLED ? startCampaignPump({
+    createCampaigns: async () => new WhatsAppCampaigns({ db, config: await effectiveConfig() })
+  }) : null;
   const outboxRuntime = config.GATE_LIVE_BILLING_ENABLED
     ? startLiveOutbox({db,config,queues,workerId:`gate-live-worker:${randomUUID()}`})
     : startStagingOutbox({ db, workerId: `gate-worker:${randomUUID()}` });
@@ -748,6 +753,7 @@ async function start() {
   console.log('Worker Gate One Pro iniciado.');
 
   const shutdown = async () => {
+    await campaignPump?.stop();
     await outboxRuntime?.stop();
     cron.stop();
     contentCron.stop();

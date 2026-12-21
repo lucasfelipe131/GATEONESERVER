@@ -40,6 +40,8 @@ const schema = z.object({
   PIX_EXPIRATION_MINUTES: z.coerce.number().int().min(10).max(1440).default(60),
   WHATSAPP_GRAPH_VERSION: z.string().default('v23.0'),
   WHATSAPP_PHONE_NUMBER_ID: z.string().optional(),
+  WHATSAPP_BUSINESS_ACCOUNT_ID: z.string().optional(),
+  WHATSAPP_CAMPAIGNS_ENABLED: bool(false),
   WHATSAPP_ACCESS_TOKEN: z.string().optional(),
   WHATSAPP_VERIFY_TOKEN: z.string().optional(),
   META_APP_SECRET: z.string().optional(),
