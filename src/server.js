@@ -68,6 +68,8 @@ import { processWhatsAppRegistration } from './services/whatsapp-registration.js
 import { GuidedSupportAgent } from './services/support-guidance.js';
 import { CustomerPortal } from './services/customer-portal.js';
 import { registerCustomerPortal } from './customer-portal-routes.js';
+import { WhatsAppCampaigns } from './services/whatsapp-campaigns.js';
+import { registerWhatsAppCampaignRoutes } from './whatsapp-campaign-routes.js';
 import { PgCommandCenter, registerCommandCenter } from './services/command-center.js';
 import { PgConversationAgentRepository } from './services/conversation-operations.js';
 import { buildIdempotencyKey, renderChargeMessage } from './domain/billing.js';
@@ -275,6 +277,25 @@ function protect(capability, { mutation = false, stepUp = false } = {}) {
     ...(mutation ? [requireTrustedMutationOrigin] : []),
     requireCapability(capability, { stepUp })
   ];
+}
+
+// Marketing uses its own consent records and durable queue, separate from billing.
+registerWhatsAppCampaignRoutes(app, {
+  protect,
+  campaigns: {
+    async list() { return (await campaignRuntime()).list(); },
+    async create(...args) { return (await campaignRuntime()).create(...args); },
+    async preview(...args) { return (await campaignRuntime()).preview(...args); },
+    async approve(...args) { return (await campaignRuntime()).approve(...args); },
+    async cancel(...args) { return (await campaignRuntime()).cancel(...args); },
+    async setConsent(...args) { return (await campaignRuntime()).setConsent(...args); }
+  }
+});
+
+async function campaignRuntime() {
+  const runtimeConfig = await getRuntimeConfig(db, config);
+  runtimeConfig.WHATSAPP_MODE = await getSetting(db, 'whatsapp_mode', config.WHATSAPP_MODE);
+  return new WhatsAppCampaigns({ db, config: runtimeConfig });
 }
 
 // Phase 06 has no activation path in production or mutable staging.

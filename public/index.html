@@ -54,6 +54,7 @@
           <button class="nav-item" data-page="charges"><span>◇</span> Cobranças</button>
           <button class="nav-item" data-page="renewals"><span>↻</span> Renovações</button>
           <button class="nav-item" data-page="leads"><span>⌁</span> Captação</button>
+          <button class="nav-item" data-page="campaigns" hidden><span>◈</span> Campanhas</button>
           <button class="nav-item" data-page="assistant"><span>✦</span> Assistente IA</button>
           <button class="nav-item" data-page="settings"><span>⚙</span> Configurações</button>
         </nav>
@@ -307,6 +308,62 @@
               </form>
             </article>
           </div>
+        </section>
+
+        <section class="page campaigns" data-page-panel="campaigns" aria-label="Campanhas do WhatsApp">
+          <div class="section-actions">
+            <div><h2>Planeje e revise sua campanha</h2><p class="muted">Crie um rascunho, confira o público e aprove antes de colocar mensagens na fila.</p></div>
+            <button class="btn btn-secondary" id="campaignRefresh" type="button">Atualizar campanhas</button>
+          </div>
+          <div id="campaignReadiness" class="campaign-notice" role="status" aria-live="polite"></div>
+          <p id="campaignError" class="form-error" role="alert"></p>
+          <div class="campaign-grid">
+            <article class="panel" data-campaign-manage>
+              <div class="panel-head"><div><span class="eyebrow">1 · RASCUNHO</span><h3>Nova campanha</h3></div></div>
+              <form id="campaignForm" class="settings-form">
+                <label>Nome da campanha<input id="campaignName" name="name" maxlength="120" required /></label>
+                <label>Modelo aprovado no WhatsApp<input id="campaignTemplate" name="templateName" maxlength="120" pattern="[a-z0-9_]+" placeholder="novidades_gate" required /></label>
+                <div class="form-grid">
+                  <label>Idioma<input id="campaignLanguage" name="language" value="pt_BR" maxlength="20" required /></label>
+                  <label>Público<select id="campaignSegment" name="segment"><option value="all">Todos com autorização</option><option value="active">Assinaturas ativas</option><option value="expired">Assinaturas vencidas</option></select></label>
+                </div>
+                <label>Valores dos campos do modelo<textarea id="campaignParameters" name="bodyParameters" rows="4" maxlength="10000" placeholder="{{nome}}&#10;Uma novidade para você"></textarea></label>
+                <p class="hint">Use uma linha por campo, na ordem do modelo. {{nome}} usa o nome do cliente. Deixe vazio se o modelo não tiver campos.</p>
+                <button class="btn btn-primary" id="campaignSave" type="submit">Salvar rascunho</button>
+                <p class="hint">Salvar o rascunho não envia mensagens.</p>
+              </form>
+            </article>
+            <article class="panel campaign-preview-panel">
+              <div class="panel-head"><div><span class="eyebrow">2 · PRÉVIA</span><h3>Confira antes de aprovar</h3></div></div>
+              <div id="campaignPreview" aria-live="polite"><p class="muted">Escolha “Gerar prévia” em uma campanha salva.</p></div>
+              <form id="campaignApprovalForm" class="settings-form" hidden>
+                <label>Agendar para<input id="campaignSchedule" type="datetime-local" /></label>
+                <p class="hint">Deixe vazio para colocar na fila após a aprovação. O horário usa o fuso deste dispositivo.</p>
+                <label class="check-row"><input id="campaignApprovalConfirmed" type="checkbox" required /> Revisei esta prévia e autorizo as mensagens para este público.</label>
+                <button class="btn btn-primary" id="campaignApprove" type="submit" disabled>Aprovar campanha</button>
+              </form>
+            </article>
+          </div>
+          <article class="panel campaign-list-panel">
+            <div class="panel-head"><div><span class="eyebrow">CAMPANHAS SALVAS</span><h3>Rascunhos e acompanhamento</h3></div></div>
+            <div id="campaignList" class="campaign-list" aria-live="polite"><p class="muted">Carregando campanhas…</p></div>
+          </article>
+          <article class="panel campaign-consent-panel" data-campaign-manage>
+            <div class="panel-head"><div><span class="eyebrow">AUTORIZAÇÃO DO CLIENTE</span><h3>Consentimento para marketing</h3></div></div>
+            <p class="muted">A autorização para cobrança não autoriza marketing. Registre a permissão específica do cliente para o número atual, com origem e evidência.</p>
+            <form id="campaignConsentSearchForm" class="campaign-customer-search">
+              <label>Buscar cliente<input id="campaignCustomerSearch" type="search" maxlength="120" placeholder="Nome ou telefone" /></label>
+              <button class="btn btn-secondary" type="submit">Buscar</button>
+            </form>
+            <form id="campaignConsentForm" class="settings-form">
+              <label>Cliente<select id="campaignCustomer" required><option value="">Busque e selecione um cliente</option></select></label>
+              <label>Registrar<select id="campaignConsentAction"><option value="grant">Cliente autorizou marketing</option><option value="revoke">Revogar autorização de marketing</option></select></label>
+              <label>Origem da autorização<input id="campaignConsentSource" minlength="3" maxlength="120" placeholder="Ex.: conversa no WhatsApp em 24/10" required /></label>
+              <label>Evidência<textarea id="campaignConsentEvidence" rows="3" minlength="3" maxlength="1000" placeholder="Registre a declaração ou a referência da autorização do cliente." required></textarea></label>
+              <button class="btn btn-secondary" id="campaignConsentSave" type="submit">Registrar autorização</button>
+            </form>
+            <p id="campaignConsentResult" class="hint" role="status" aria-live="polite"></p>
+          </article>
         </section>
 
         <section class="page" data-page-panel="settings">
