@@ -49,7 +49,7 @@ Use o procedimento de validação existente em `scripts/customer-hub-activate.js
 
 ## Calendário editorial inicial para revisão
 
-Proposta de três posts semanais, ajustável ao perfil e à preferência do responsável:
+Perfil informado pelo responsável: **@gate.server**. A identidade e a permissão da conta ainda precisam ser confirmadas pela Meta. Proposta de três posts semanais, ajustável à preferência do responsável:
 
 | Dia | Tema | Sugestão de legenda |
 | --- | --- | --- |
