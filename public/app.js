@@ -114,7 +114,7 @@ const campaigns = createCampaigns({
   canManage: () => hasCampaignCapability('campaign.manage')
 });
 
-const automation = createAutomation({api,toast,canRead:()=>hasCampaignCapability('automation.read'),canManage:()=>hasCampaignCapability('automation.manage')});
+const automation = createAutomation({api,toast,navigate,canRead:()=>hasCampaignCapability('automation.read'),canManage:()=>hasCampaignCapability('automation.manage')});
 const instagram = createInstagram({api,toast,canRead:()=>hasCampaignCapability('social.read'),canManage:()=>hasCampaignCapability('social.manage')});
 const whatsappConnection = createWhatsAppConnection({api,canManage:()=>state.user?.role==='admin' && hasCampaignCapability('integration.manage')});
 

@@ -53,7 +53,15 @@ export async function automationOverview({ db, config, growth, instagram, campai
       (SELECT count(*)::int FROM conversation_handoffs WHERE status IN ('REQUESTED','ASSIGNED')
         AND COALESCE(intent->>'automation_resumed','false') <> 'true') AS human_requests,
       (SELECT count(*)::int FROM renewal_jobs WHERE status = 'completed' AND completed_at > now() - interval '24 hours') AS renewals,
-      (SELECT count(*)::int FROM renewal_jobs WHERE status IN ('awaiting_approval','failed')) AS renewal_reviews,
+      (SELECT count(*)::int FROM renewal_jobs WHERE status IN ('awaiting_approval','failed','manual_review')) AS renewal_reviews,
+      (SELECT count(*)::int FROM customers WHERE source IN ('landing_page','whatsapp_qr')
+        AND created_at > now() - interval '24 hours') AS registrations,
+      (SELECT count(*)::int FROM renewal_jobs r JOIN charges ch ON ch.id=r.charge_id
+        WHERE ch.stage='new_sale' AND ch.status='paid' AND r.status IN ('awaiting_approval','queued')
+        AND r.attempts=0 AND r.core_status='READY') AS registration_pending,
+      (SELECT count(*)::int FROM renewal_jobs r JOIN charges ch ON ch.id=r.charge_id
+        WHERE ch.stage='new_sale' AND ch.status='paid' AND
+          (r.status IN ('manual_review','failed') OR r.core_status IN ('FAILED','HUMAN_ACTION_REQUIRED'))) AS registration_reviews,
       (SELECT count(*)::int FROM plans WHERE active = true) AS active_plans`),
     db.query('SELECT code,duration_months,price_cents FROM plans WHERE active=true')
   ]);

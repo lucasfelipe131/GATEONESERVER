@@ -285,12 +285,31 @@
         <section class="page" data-page-panel="agents" aria-label="Agentes e resultados">
           <div class="section-actions"><div><span class="eyebrow">ATENDIMENTO QUE ACOMPANHA O CLIENTE</span><h2>Agentes e resultados</h2><p class="muted">Captação, suporte, renovação e conteúdo em um só lugar.</p></div><button id="agentsRefresh" class="btn btn-secondary" type="button">Atualizar</button></div>
           <p id="agentsStatus" class="campaign-notice" role="status">Consultando os agentes…</p><p id="agentsError" class="form-error" role="alert"></p>
+          <p id="agentsUpdated" class="hint" aria-live="polite"></p>
           <div id="agentsMetrics" class="agent-metrics"></div><div id="agentsCards" class="agent-grid"></div>
+          <article class="panel agent-operations-panel"><div class="panel-head"><div><span class="eyebrow">OPERAÇÃO E RESULTADOS</span><h3>Cadastro, renovação e equipe</h3></div></div><div id="agentsOperations" aria-live="polite"></div></article>
           <article class="panel"><div class="panel-head"><div><span class="eyebrow">FUNIL DE CAPTAÇÃO</span><h3>Interessados e acompanhamento</h3></div></div><p class="hint">O assistente se identifica como virtual, faz uma pergunta por vez e respeita pedidos de atendimento humano e de saída.</p><div id="agentLeads" aria-live="polite"></div></article>
         </section>
         <section class="page" data-page-panel="instagram" aria-label="Calendário do Instagram">
           <div class="section-actions"><div><span class="eyebrow">PRESENÇA DO GATE</span><h2>Calendário do Instagram</h2><p class="muted">Prepare o conteúdo, confira a prévia e aprove o horário. O sistema publica quando chegar a hora.</p></div><button id="instagramRefresh" class="btn btn-secondary" type="button">Atualizar calendário</button></div>
           <p id="instagramStatus" class="campaign-notice" role="status">Consultando o calendário…</p><p id="instagramError" class="form-error" role="alert"></p>
+          <article class="panel social-insights-panel" aria-label="Engajamento do Instagram">
+            <div class="panel-head"><div><span class="eyebrow">DADOS PARA DECIDIR</span><h3>Entenda o engajamento</h3></div><form id="instagramInsightsPeriodForm" class="social-insights-period"><label>Posts publicados nos últimos<select id="instagramInsightsDays"><option value="30">30 dias</option><option value="7">7 dias</option></select></label><button class="btn btn-secondary" type="submit">Consultar</button></form></div>
+            <p class="hint">O período filtra a data dos posts. As métricas acumulam resultados desde a publicação; não representam apenas os dias selecionados.</p>
+            <div id="instagramInsightsStatus" class="campaign-notice" role="status" aria-live="polite">Consultando os dados disponíveis…</div>
+            <p id="instagramInsightsError" class="form-error" role="alert"></p>
+            <p id="instagramInsightsSource" class="hint"></p>
+            <div class="social-insights-actions" data-social-manage><button id="instagramInsightsSync" class="btn btn-secondary" type="button" disabled>Atualizar dados da Meta</button><p class="hint">Consulta os dados da conta conectada. Não publica conteúdo nem envia mensagens.</p></div>
+            <div id="instagramInsightsMetrics" class="agent-metrics" aria-live="polite"></div>
+            <div id="instagramInsightsMedia" aria-live="polite"></div>
+            <div class="social-recommendation-workspace">
+              <div><h3>Campanhas a partir dos dados</h3><p class="muted">A IA usa as evidências disponíveis e as ofertas do catálogo para sugerir um rascunho. Você revisa a imagem e o texto antes de aprovar qualquer publicação.</p></div>
+              <form id="instagramRecommendationForm" class="social-recommendation-form" data-social-manage><label>Objetivo<select id="instagramRecommendationGoal"><option value="ACQUISITION">Atrair novos clientes</option><option value="RENEWAL">Relacionamento e renovação</option></select></label><label>Oferta do catálogo<select id="instagramRecommendationPlan"><option value="">Sem oferta de preço</option><option value="monthly">Plano mensal</option><option value="quarterly">Plano trimestral</option><option value="semiannual">Plano semestral</option><option value="annual">Plano anual</option></select></label><button id="instagramRecommendationGenerate" class="btn btn-primary" type="submit" disabled>Gerar rascunho com os dados</button></form>
+              <p id="instagramRecommendationHint" class="hint">Os dados precisam ser suficientes para uma comparação antes de gerar sugestões.</p>
+              <p id="instagramRecommendationsMode" class="hint"></p>
+              <div id="instagramRecommendations" class="social-recommendations" aria-live="polite"></div>
+            </div>
+          </article>
           <div class="campaign-grid">
             <article class="panel" data-social-manage><h3>Prepare uma publicação</h3>
               <div class="social-ai-box"><label>Tema para a IA<input id="instagramTopic" maxlength="400" placeholder="Ex.: atendimento próximo e facilidade para renovar" /></label><label>Oferta do catálogo<select id="instagramPlan"><option value="">Sem oferta de preço</option><option value="monthly">Plano mensal</option><option value="quarterly">Plano trimestral</option><option value="semiannual">Plano semestral</option><option value="annual">Plano anual</option></select></label><button id="instagramSuggest" type="button" class="btn btn-secondary">Sugerir legenda com IA</button><p id="instagramAiNotice" class="hint" role="status">A IA sugere o texto. Você confere a imagem, os fatos e a oferta antes de aprovar.</p></div>

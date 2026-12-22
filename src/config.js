@@ -70,6 +70,8 @@ const schema = z.object({
   AI_WHATSAPP_ENABLED: bool(false),
   AI_GROWTH_ENABLED: bool(false),
   INSTAGRAM_PUBLISHING_ENABLED: bool(false),
+  INSTAGRAM_INSIGHTS_ENABLED: bool(false),
+  AI_INSTAGRAM_CAMPAIGNS_ENABLED: bool(false),
   INSTAGRAM_ACCOUNT_ID: z.string().optional(),
   INSTAGRAM_ACCESS_TOKEN: z.string().optional(),
   INSTAGRAM_GRAPH_VERSION: z.string().default('v27.0'),

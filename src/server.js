@@ -69,6 +69,7 @@ import { processGateConversation } from './services/conversation-runtime.js';
 import { handleAgentInboundMessage } from './services/whatsapp-agent-inbound.js';
 import { PgGrowthRepository } from './services/growth-repository.js';
 import { InstagramPublishing } from './services/instagram-publishing.js';
+import { InstagramInsights } from './services/instagram-insights.js';
 import { SocialContentAgent } from './services/social-content-agent.js';
 import { automationOverview } from './services/automation-overview.js';
 import { registerAutomationRoutes } from './automation-routes.js';
@@ -318,7 +319,10 @@ registerInstagramRoutes(app, {
   instagram:Object.fromEntries(['list','create','updateDraft','preview','approve','cancel','reconcile'].map(method=>[
     method,async(...args)=>(await instagramRuntime())[method](...args)
   ])),
-  contentAgent:{suggest:async input=>new SocialContentAgent({db,config:await getRuntimeConfig(db,config)}).suggest(input)}
+  contentAgent:{suggest:async input=>new SocialContentAgent({db,config:await getRuntimeConfig(db,config)}).suggest(input)},
+  insights:Object.fromEntries(['list','sync','recommend'].map(method=>[
+    method,async(...args)=>new InstagramInsights({db,config:await getRuntimeConfig(db,config)})[method](...args)
+  ]))
 });
 
 registerWhatsAppConnectionRoutes(app, {

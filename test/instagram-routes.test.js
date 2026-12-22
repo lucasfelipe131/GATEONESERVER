@@ -17,7 +17,10 @@ const routes = [
   { method: 'POST', url: `/api/admin/instagram/posts/${id}/approve`, payload: { previewHash } },
   { method: 'POST', url: `/api/admin/instagram/posts/${id}/cancel`, payload: {} },
   { method: 'POST', url: `/api/admin/instagram/posts/${id}/reconcile`, payload: {} },
-  { method: 'POST', url: '/api/admin/instagram/caption', payload: { topic: 'Atendimento próximo' } }
+  { method: 'POST', url: '/api/admin/instagram/caption', payload: { topic: 'Atendimento próximo' } },
+  { method: 'GET', url: '/api/admin/instagram/insights?days=30' },
+  { method: 'POST', url: '/api/admin/instagram/insights/sync', payload: {} },
+  { method: 'POST', url: '/api/admin/instagram/insights/recommendations', payload: { goal: 'ACQUISITION', planCode: 'monthly' } }
 ];
 
 function runtime(overrides = {}) {
@@ -26,7 +29,10 @@ function runtime(overrides = {}) {
     create: { post: { id, ...draft } }, updateDraft: { post: { id, ...draft } },
     preview: { post: { id, ...draft }, preview: { hash: previewHash }, readiness: { ready: true } },
     approve: { post: { id, status: 'QUEUED' } }, cancel: { post: { id, status: 'CANCELLED' } },
-    reconcile: { post: { id, status: 'PUBLISHED' }, confirmed: true }, suggest: { caption: 'Legenda fundamentada.', altText: 'Conferir imagem.' } };
+    reconcile: { post: { id, status: 'PUBLISHED' }, confirmed: true }, suggest: { caption: 'Legenda fundamentada.', altText: 'Conferir imagem.' },
+    insightsList: { posts: [], ranking: [], recommendations: [], readiness: { ready: false } },
+    insightsSync: { sync: { status: 'PARTIAL' }, report: { posts: [] } },
+    insightsRecommend: { recommendation: { id, status: 'DRAFT' } } };
   const record = method => async (...args) => {
     calls.push({ method, args });
     return overrides[method] ? overrides[method](...args) : results[method];
@@ -43,7 +49,8 @@ function runtime(overrides = {}) {
   };
   registerInstagramRoutes(app, { protect,
     instagram: Object.fromEntries(Object.keys(results).filter(name => name !== 'suggest').map(name => [name, record(name)])),
-    contentAgent: { suggest: record('suggest') } });
+    contentAgent: { suggest: record('suggest') },
+    insights: { list: record('insightsList'), sync: record('insightsSync'), recommend: record('insightsRecommend') } });
   return { app, calls, results };
 }
 
@@ -88,7 +95,7 @@ test('Instagram route contract preserves exact draft, preview, actor and safe re
   for (const route of routes.filter(route => !route.url.endsWith('/approve'))) {
     const response = await app.inject({ ...route, headers });
     assert.equal(response.statusCode, 200, route.url);
-    if (route.method === 'GET') assert.deepEqual(response.json(), route.url.endsWith('/preview') ? results.preview : results.list);
+    if (route.method === 'GET') assert.deepEqual(response.json(), route.url.includes('/insights') ? results.insightsList : route.url.endsWith('/preview') ? results.preview : results.list);
   }
   assert.deepEqual(calls.find(call => call.method === 'create').args, [{ ...draft, altText: '', isAiGenerated: false }, adminId]);
   assert.deepEqual(calls.find(call => call.method === 'updateDraft').args, [id, { ...draft, altText: '', isAiGenerated: false }, adminId]);
@@ -96,6 +103,9 @@ test('Instagram route contract preserves exact draft, preview, actor and safe re
   assert.deepEqual(calls.find(call => call.method === 'cancel').args, [id, adminId]);
   assert.deepEqual(calls.find(call => call.method === 'reconcile').args, [id, adminId]);
   assert.deepEqual(calls.find(call => call.method === 'suggest').args, [{ topic: 'Atendimento próximo', planCode: null }]);
+  assert.deepEqual(calls.find(call => call.method === 'insightsList').args, [{ days: 30 }]);
+  assert.deepEqual(calls.find(call => call.method === 'insightsSync').args, [{ actorId: adminId }]);
+  assert.deepEqual(calls.find(call => call.method === 'insightsRecommend').args, [{ goal: 'ACQUISITION', planCode: 'monthly' }, adminId]);
 });
 
 test('malformed IDs, content, approvals and forced bodies never reach Instagram services', async t => {
@@ -114,7 +124,13 @@ test('malformed IDs, content, approvals and forced bodies never reach Instagram 
     { ...routes[6], payload: { retry: true } },
     { ...routes[7], payload: { topic: 'ok' } },
     { ...routes[7], payload: { topic: 'Oferta clara', planCode: 'invented' } },
-    { ...routes[7], payload: { topic: 'Oferta clara', priceCents: 100 } }
+    { ...routes[7], payload: { topic: 'Oferta clara', priceCents: 100 } },
+    { ...routes[8], url: '/api/admin/instagram/insights?days=0' },
+    { ...routes[8], url: '/api/admin/instagram/insights?days=91' },
+    { ...routes[8], url: '/api/admin/instagram/insights?accountId=123' },
+    { ...routes[9], payload: { automatic: true } },
+    { ...routes[10], payload: { goal: 'ADS', budget: 100 } },
+    { ...routes[10], payload: { goal: 'ACQUISITION', planCode: 'invented' } }
   ];
   for (const request of invalid) {
     const response = await app.inject({ ...request, headers: approvedHeaders });
@@ -131,5 +147,21 @@ test('provider error text and private credentials never escape Instagram routes'
     assert.equal(response.statusCode, failure.statusCode >= 400 ? failure.statusCode : 503);
     assert.doesNotMatch(response.body, /synthetic-private-token|Bearer|Provider|stack/);
     assert.equal(typeof response.json().error, 'string');
+  }
+});
+
+test('insight collection and recommendations return safe errors without provider content', async t => {
+  for (const [method, route] of [['insightsSync', routes[9]], ['insightsRecommend', routes[10]]]) {
+    const { app } = runtime({ [method]: () => {
+      throw Object.assign(new Error('Provider Bearer synthetic-private-token'), {
+        code: 'INSTAGRAM_INSIGHTS_PERMISSION_REQUIRED', statusCode: 409
+      });
+    } });
+    t.after(() => app.close());
+    const response = await app.inject({ ...route, headers });
+    assert.equal(response.statusCode, 409);
+    assert.equal(response.json().code, 'INSTAGRAM_INSIGHTS_PERMISSION_REQUIRED');
+    assert.match(response.json().error, /métricas/);
+    assert.doesNotMatch(response.body, /synthetic-private-token|Bearer|Provider|stack/);
   }
 });

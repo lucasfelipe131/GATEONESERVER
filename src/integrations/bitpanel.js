@@ -1204,7 +1204,7 @@ export async function renewInBitPanel(config, renewal, { withSession = runWithBr
   });
 }
 
-export async function provisionInBitPanel(config, renewal) {
+export async function provisionInBitPanel(config, renewal, { withSession = runWithBrowser } = {}) {
   if (config.BITPANEL_MODE === 'disabled') throw new Error('Automação BitPanel desativada.');
   const username =
     renewal.bitpanel_reference ||
@@ -1222,22 +1222,12 @@ export async function provisionInBitPanel(config, renewal) {
     };
   }
 
-  return runWithBrowser(config, async (page) => {
+  if(typeof config.BITPANEL_BEFORE_PROVISIONING_SUBMIT!=='function')throw readFailure('PROVISIONING_BINDING_UNVERIFIED');
+  if((await config.BITPANEL_BEFORE_PROVISIONING_SUBMIT())?.verified!==true)throw readFailure('PROVISIONING_BINDING_UNVERIFIED');
+  return withSession(config, async (page) => {
     const existing = await findListByUsername(page, config, username);
     if (existing) {
-      await page.goto(`${config.BITPANEL_BASE_URL}/list/view/${existing.id}`, {
-        waitUntil: 'domcontentloaded'
-      });
-      const details = await captureListDetails(page);
-      return {
-        operation: 'provision',
-        simulated: false,
-        existing: true,
-        beforeExpiry: null,
-        afterExpiry: details.expiryDate,
-        evidencePath: null,
-        ...details
-      };
+      throw readFailure('PROVISIONING_EXISTING_USERNAME_REQUIRES_REVIEW');
     }
 
     const createButton = page.locator('main button.v-btn--fixed.v-btn--fab');
@@ -1285,11 +1275,12 @@ export async function provisionInBitPanel(config, renewal) {
 
     const create = main.getByRole('button', { name: 'Criar', exact: true });
     if ((await create.count()) !== 1) throw new Error('Botão final de cadastro não encontrado.');
+    if((await config.BITPANEL_BEFORE_PROVISIONING_SUBMIT())?.verified!==true)throw readFailure('PROVISIONING_BINDING_UNVERIFIED');
     await Promise.all([
       page.waitForURL(/\/list\/view\/\d+/, { timeout: 30_000 }),
       create.click()
     ]);
-    const details = await captureListDetails(page);
+    const details = await captureListDetails(page, { expectedUsername: username });
     return {
       operation: 'provision',
       simulated: false,

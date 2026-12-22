@@ -8,7 +8,8 @@ import { createQueues, createRedis } from './queue.js';
 import { scanBilling } from './services/billing.js';
 import { createBillingAutomation } from './services/live-billing.js';
 import { startLiveOutbox, deliverCoreNotification, sendQrDelivery } from './services/live-outbox.js';
-import { claimRenewalExecution, expectedRenewalExpiration, recoverPolicyRenewals, invalidateCustomerAccessProvenance, verifyRenewalExecutionBinding } from './services/renewal-execution.js';
+import { claimRenewalExecution, expectedRenewalExpiration, recoverPolicyRenewals, invalidateCustomerAccessProvenance, verifyRenewalExecutionBinding, verifyProvisioningExecutionBinding } from './services/renewal-execution.js';
+import { enqueueValidatedRenewalRecovery } from './services/renewal-queue-recovery.js';
 import { CustomerAccessSync } from './services/customer-access-sync.js';
 import { createCheckoutPreference, createPixPayment } from './integrations/mercadopago.js';
 import {
@@ -38,6 +39,7 @@ import { startStagingOutbox } from './services/staging-outbox.js';
 import { WhatsAppCampaigns } from './services/whatsapp-campaigns.js';
 import { startCampaignPump } from './services/whatsapp-campaign-runtime.js';
 import { InstagramPublishing } from './services/instagram-publishing.js';
+import { InstagramInsights } from './services/instagram-insights.js';
 import { agentDeliveryEligibility } from './services/whatsapp-agent-delivery.js';
 
 const config = loadConfig();
@@ -357,7 +359,8 @@ async function processRenewal(job) {
   renewal=claim.renewal;
   const operation = bitPanelOperationFor(renewal);
   const bindingProof={renewalId:renewal.id,correlationId,customerId:renewal.customer_id,subscriptionId:renewal.subscription_id,
-    listId:renewal.bitpanel_list_id,username:renewal.bitpanel_reference,owner:renewal.bitpanel_owner,currentExpiry:renewal.current_expiry};
+    listId:renewal.bitpanel_list_id,username:renewal.bitpanel_reference,owner:renewal.bitpanel_owner,currentExpiry:renewal.current_expiry,
+    paymentId:renewal.payment_id,chargeId:renewal.charge_id,planCode:renewal.plan_code,amountCents:renewal.amount_cents,durationMonths:renewal.duration_months};
   if(operation==='renew')runtimeConfig.BITPANEL_BEFORE_RENEWAL_SUBMIT=()=>verifyRenewalExecutionBinding(db,bindingProof);
   if(claim.automatic) {
     renewal.automatic_renewal=true;
@@ -385,14 +388,22 @@ async function processRenewal(job) {
       );
     }
     if(operation==='renew')await verifyRenewalExecutionBinding(db,bindingProof);
+    if(operation==='provision') {
+      bindingProof.username=renewal.bitpanel_reference;
+      runtimeConfig.BITPANEL_BEFORE_PROVISIONING_SUBMIT=()=>verifyProvisioningExecutionBinding(db,bindingProof);
+    }
     const outcome =
       operation === 'provision'
         ? await provisionInBitPanel(runtimeConfig, renewal)
         : await renewInBitPanel(runtimeConfig, renewal);
     if(claim.automatic&&outcome.simulated!==false) throw new Error('AUTO_RENEWAL_LIVE_RESULT_REQUIRED');
+    if(operation==='provision'&&!outcome.simulated&&(outcome.existing||outcome.username!==renewal.bitpanel_reference||
+        typeof outcome.listId!=='string'||!/^[1-9]\d{0,19}$/.test(outcome.listId)))throw new Error('PROVISIONING_RESULT_REQUIRES_REVIEW');
     if(!outcome.simulated && outcome.afterExpiry!==renewal.expected_expiration) throw new Error('RENEWAL_PROVIDER_EXPIRATION_MISMATCH');
     const renewedUntil = await db.transaction(async (client) => {
       if(operation==='renew')await verifyRenewalExecutionBinding(db,bindingProof,{client});
+      if(operation==='provision'&&!outcome.simulated)await verifyProvisioningExecutionBinding(db,
+        {...bindingProof,providerListId:outcome.listId},{client});
       const encryptedAccessPassword = outcome.password
         ? encryptSecret(outcome.password, config.COOKIE_SECRET)
         : null;
@@ -607,18 +618,9 @@ async function recoverAutomaticRenewals() {
   const pending = await recoverPolicyRenewals(db);
   let recovered = 0;
   for (const renewalId of pending.renewalIds) {
+    let recovery;
     try {
-      await queues.renewals.add(
-        'execute-renewal',
-        { renewalId },
-        {
-          jobId: `renewal-recovery-${renewalId}`,
-          attempts: 5,
-          backoff: { type: 'exponential', delay: 60_000 },
-          removeOnComplete: 1000,
-          removeOnFail: 2000
-        }
-      );
+      recovery=await enqueueValidatedRenewalRecovery({queue:queues.renewals,renewalId});
     } catch (error) {
       await db.query(
         `UPDATE renewal_jobs SET status = 'awaiting_approval', updated_at = now()
@@ -627,6 +629,15 @@ async function recoverAutomaticRenewals() {
       );
       throw error;
     }
+    if(recovery.reviewRequired) {
+      const review=await db.query(`UPDATE renewal_jobs SET status='manual_review',core_status='HUMAN_ACTION_REQUIRED',
+        error='RENEWAL_QUEUE_RECOVERY_REQUIRES_REVIEW',failure_reason='RENEWAL_QUEUE_RECOVERY_REQUIRES_REVIEW',updated_at=now()
+        WHERE id=$1 AND status='queued' AND attempts=0 AND core_status='READY' AND approved_at IS NULL RETURNING id`,[renewalId]);
+      if(review.rowCount)await audit(db,{actorType:'system',action:'bitpanel.automatic_queue_recovery_requires_review',
+        entityType:'renewal_job',entityId:renewalId,after:{code:'RENEWAL_QUEUE_RECOVERY_REQUIRES_REVIEW'}});
+      continue;
+    }
+    if(!recovery.recovered)continue;
     recovered += 1;
     await audit(db, {
       actorType: 'system',
@@ -686,6 +697,9 @@ async function start() {
   }) : null;
   const instagramPump = config.INSTAGRAM_PUBLISHING_ENABLED ? startCampaignPump({
     createCampaigns:async()=>new InstagramPublishing({db,config:await effectiveConfig()})
+  }) : null;
+  const insightsPump = config.INSTAGRAM_INSIGHTS_ENABLED ? startCampaignPump({
+    createCampaigns:async()=>new InstagramInsights({db,config:await effectiveConfig()})
   }) : null;
   const outboxRuntime = config.GATE_LIVE_BILLING_ENABLED
     ? startLiveOutbox({db,config,queues,workerId:`gate-live-worker:${randomUUID()}`})
@@ -764,6 +778,7 @@ async function start() {
   const shutdown = async () => {
     await campaignPump?.stop();
     await instagramPump?.stop();
+    await insightsPump?.stop();
     await outboxRuntime?.stop();
     cron.stop();
     contentCron.stop();

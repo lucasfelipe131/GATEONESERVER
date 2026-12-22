@@ -5,6 +5,16 @@ const draftSchema = z.object({ name: z.string().trim().min(1).max(120), imageUrl
   caption: z.string().trim().min(1).max(2200), altText: z.string().trim().max(1000).default(''),
   isAiGenerated: z.boolean().default(false) }).strict();
 const messages = {
+  INSTAGRAM_INSIGHTS_DISABLED: 'A coleta de métricas está desativada.',
+  INSTAGRAM_INSIGHTS_CAMPAIGNS_DISABLED: 'A geração de campanhas com base nas métricas está desativada.',
+  INSTAGRAM_INSIGHTS_PERMISSION_REQUIRED: 'Autorize o acesso às métricas do Instagram na Meta e renove a conexão.',
+  INSTAGRAM_INSIGHTS_TOKEN_INVALID: 'O token do Instagram expirou ou foi recusado. Renove a conexão na Meta.',
+  INSTAGRAM_INSIGHTS_EVIDENCE_INSUFFICIENT: 'Ainda faltam dados: são necessários três posts com pelo menos 48 horas e alcance suficiente.',
+  INSTAGRAM_INSIGHTS_BUSY: 'Uma coleta já está em andamento. Aguarde sua conclusão.',
+  INSTAGRAM_INSIGHTS_COOLDOWN: 'As métricas já foram consultadas recentemente. Confira o horário da próxima coleta.',
+  INSTAGRAM_INSIGHTS_RATE_LIMITED: 'A Meta limitou as consultas. Aguarde para atualizar as métricas.',
+  INSTAGRAM_INSIGHTS_GENERATION_FAILED: 'A IA não concluiu a campanha. Tente novamente mais tarde.',
+  INSTAGRAM_INSIGHTS_DRAFT_REQUIRES_REWRITE: 'A campanha precisa de nova redação. Gere outra sugestão.',
   INSTAGRAM_PUBLISHING_DISABLED: 'A publicação automática está desativada.',
   INSTAGRAM_POST_NOT_FOUND: 'Publicação não encontrada.',
   INSTAGRAM_PREVIEW_STALE: 'A prévia mudou. Confira novamente a conta, a imagem e a legenda.',
@@ -27,7 +37,7 @@ const messages = {
   SOCIAL_DRAFT_UNAVAILABLE: 'A IA não concluiu a sugestão. Tente novamente ou escreva a legenda.',
   SOCIAL_DRAFT_REQUIRES_REWRITE: 'A sugestão precisa de nova redação. Tente outro tema ou escreva a legenda.'
 };
-export function registerInstagramRoutes(app, { protect, instagram, contentAgent }) {
+export function registerInstagramRoutes(app, { protect, instagram, contentAgent, insights }) {
   const wrap = operation => async (request, reply) => {
     try { return await operation(request); }
     catch (error) {
@@ -40,6 +50,17 @@ export function registerInstagramRoutes(app, { protect, instagram, contentAgent 
   const read = { preHandler: protect(CAPABILITIES.SOCIAL_READ) };
   const write = { preHandler: protect(CAPABILITIES.SOCIAL_MANAGE, { mutation: true }) };
   const approve = { preHandler: protect(CAPABILITIES.SOCIAL_MANAGE, { mutation: true, stepUp: true }) };
+  if (insights) {
+    app.get('/api/admin/instagram/insights', read, wrap(request => insights.list(
+      z.object({ days: z.coerce.number().int().min(1).max(90).default(30) }).strict().parse(request.query))));
+    app.post('/api/admin/instagram/insights/sync', { ...write, config: { rateLimit: { max: 6, timeWindow: '1 hour' } } }, wrap(request => {
+      z.object({}).strict().parse(request.body ?? {});
+      return insights.sync({ actorId: request.user.id });
+    }));
+    app.post('/api/admin/instagram/insights/recommendations', { ...write, config: { rateLimit: { max: 10, timeWindow: '1 hour' } } }, wrap(request => insights.recommend(
+      z.object({ goal: z.enum(['ACQUISITION','RENEWAL']).default('ACQUISITION'),
+        planCode: z.enum(['monthly','quarterly','semiannual','annual']).nullable().default(null) }).strict().parse(request.body ?? {}), request.user.id)));
+  }
   app.get('/api/admin/instagram/posts', read, wrap(() => instagram.list()));
   app.post('/api/admin/instagram/posts', write, wrap(request => instagram.create(draftSchema.parse(request.body), request.user.id)));
   app.put('/api/admin/instagram/posts/:id', write, wrap(request => instagram.updateDraft(z.uuid().parse(request.params.id), draftSchema.parse(request.body), request.user.id)));
