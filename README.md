@@ -269,17 +269,19 @@ gera um usuário estável, verifica se ele já existe para impedir duplicidade,
 cria a lista e grava o ID no Gate One Pro. A senha gerada não é incluída na
 auditoria nem no conteúdo dos logs.
 
-Para liberar a renovação automática após o piloto, o administrador exige:
+Para configurar os modos reais após o piloto:
 
 ```text
 PAYMENT_MODE=live
 SALES_MODE=automatic
 BITPANEL_MODE=live
-RENEWAL_REQUIRES_APPROVAL=false
+RENEWAL_REQUIRES_APPROVAL=true
 GLOBAL_PAUSE=false
 ```
 
-Mesmo nesse modo, o worker só executa depois do pagamento confirmado pelo
+A renovação automática exige a política validada do procedimento `scripts/customer-hub-activate.js`; manter a aprovação global ativa não impede os casos elegíveis dessa política.
+
+O worker só executa depois do pagamento confirmado pelo
 Mercado Pago e somente para listas do proprietário `Gate One Pro Server`.
 Antes de clicar novamente no BitPanel, o worker confere se a validade já foi
 alterada, protegendo contra renovação duplicada em uma repetição de job.
@@ -375,3 +377,9 @@ npm run check      # valida sintaxe
 - Telefones aparecem mascarados no painel.
 - Falhas do BitPanel vão para revisão manual.
 - O serviço ofertado e anunciado deve respeitar os direitos e licenças aplicáveis.
+
+## Agentes de captação e Instagram
+
+O painel inclui **Agentes**, com funil e prontidão por capacidade, e **Instagram**, com sugestões de legenda, prévia, aprovação e calendário de imagens JPEG no feed. O atendimento usa um runner comum entre Core/QR e a nova esteira Cloud, com recibos duráveis, janela de resposta e prioridade de saída e atendimento humano.
+
+Consulte [configuração, jornada e validação dos agentes](docs/AI-GROWTH-INSTAGRAM.md). Os recursos novos iniciam desativados e a integração exige as migrations 0011 e 0012. Credenciais da Meta/OpenAI e conta profissional continuam necessárias para a operação real.

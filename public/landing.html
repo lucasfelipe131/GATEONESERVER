@@ -14,52 +14,28 @@
       <a class="btn btn-primary" href="#quero">Quero conhecer</a>
     </nav>
     <section class="landing-hero">
-      <span class="eyebrow">ENTRETENIMENTO COM ATENDIMENTO DE VERDADE</span>
+      <span class="eyebrow">PLANOS E ATENDIMENTO EM UM SÓ LUGAR</span>
       <h1>Seu acesso, seus planos, tudo mais simples.</h1>
       <p>Escolha o ciclo ideal e pague com segurança pelo Mercado Pago.</p>
     </section>
-    <section class="plan-section">
-      <article class="plan-card">
-        <span class="eyebrow">FLEXIBILIDADE</span>
-        <h2>Plano Mensal</h2>
-        <div class="price">R$ 30 <small>/ mês</small></div>
-        <div class="benefits"><span>✓ Todos os canais de esportes</span><span>✓ Filmes on-demand</span><span>✓ Séries on-demand das principais plataformas</span><span>✓ 1 mês de acesso completo</span></div>
-        <button class="btn btn-secondary btn-block choose-plan" data-plan="monthly">Escolher mensal</button>
-      </article>
-      <article class="plan-card featured">
-        <span class="eyebrow">MAIS VANTAJOSO</span>
-        <h2>Plano Trimestral</h2>
-        <div class="price">R$ 85 <small>/ 3 meses</small></div>
-        <div class="benefits"><span>✓ Todos os canais de esportes</span><span>✓ Filmes on-demand</span><span>✓ Séries on-demand das principais plataformas</span><span>✓ 3 meses com economia</span></div>
-        <button class="btn btn-primary btn-block choose-plan" data-plan="quarterly">Escolher trimestral</button>
-      </article>
-      <article class="plan-card">
-        <span class="eyebrow">ECONOMIA</span>
-        <h2>Plano Semestral</h2>
-        <div class="price">R$ 150 <small>/ 6 meses</small></div>
-        <div class="benefits"><span>✓ Todos os canais de esportes</span><span>✓ Filmes on-demand</span><span>✓ Séries on-demand das principais plataformas</span><span>✓ 6 meses de tranquilidade</span></div>
-        <button class="btn btn-secondary btn-block choose-plan" data-plan="semiannual">Escolher semestral</button>
-      </article>
-      <article class="plan-card featured">
-        <span class="eyebrow">MELHOR VALOR</span>
-        <h2>Plano Anual</h2>
-        <div class="price">R$ 270 <small>/ 12 meses</small></div>
-        <div class="benefits"><span>✓ Todos os canais de esportes</span><span>✓ Filmes on-demand</span><span>✓ Séries on-demand das principais plataformas</span><span>✓ 12 meses pelo melhor valor</span></div>
-        <button class="btn btn-primary btn-block choose-plan" data-plan="annual">Escolher anual</button>
-      </article>
+    <section aria-label="Catálogo de planos">
+      <p class="muted" id="catalogStatus" role="status">Consultando os planos disponíveis…</p>
+      <button class="btn btn-secondary" id="catalogRetry" type="button" hidden>Tentar novamente</button>
+      <div class="plan-section" id="publicPlans" aria-busy="true"></div>
     </section>
     <section class="lead-section" id="quero">
       <span class="eyebrow">COMECE AGORA</span>
       <h2>Continue para o pagamento</h2>
       <p class="muted">Preencha seus dados e abra o checkout seguro do Mercado Pago.</p>
+      <p class="muted">Já tem cadastro? <a href="/cliente">Acesse sua área do cliente</a>. <a href="/privacidade">Leia o aviso de privacidade</a>.</p>
       <form class="lead-form" id="leadForm">
-        <label>Nome<input name="name" required /></label>
-        <label>E-mail do pagador<input name="email" type="email" autocomplete="email" required /></label>
-        <label>WhatsApp com DDD<input name="whatsapp" placeholder="(55) 99999-9999" required /></label>
-        <label>Seu login de acesso<input name="desiredLogin" minlength="4" maxlength="32" pattern="[A-Za-z0-9._-]+" autocomplete="username" placeholder="ex.: ana.silva" required /><small>Use de 4 a 32 letras, números, ponto, hífen ou sublinhado. Ele será reservado após o pagamento.</small></label>
-        <label>Plano<select name="desiredPlan"><option value="monthly">Mensal — R$ 30</option><option value="quarterly">Trimestral — R$ 85</option><option value="semiannual">Semestral — R$ 150</option><option value="annual">Anual — R$ 270</option></select></label>
-        <label class="check-row"><input name="consent" type="checkbox" required /> Aceito receber o atendimento solicitado pelo WhatsApp.</label>
-        <button class="btn btn-primary btn-block" type="submit">Ir para o pagamento</button>
+        <label>Nome<input name="name" minlength="2" maxlength="120" autocomplete="name" required /></label>
+        <label>E-mail do pagador<input name="email" type="email" maxlength="254" autocomplete="email" required /></label>
+        <label>WhatsApp com DDD<input name="whatsapp" type="tel" minlength="10" maxlength="30" autocomplete="tel" placeholder="DDD + número" required /></label>
+        <label>Seu login de acesso<input name="desiredLogin" minlength="4" maxlength="32" pattern="[A-Za-z0-9._-]+" autocomplete="username" placeholder="ex.: ana.silva" required /><small>Use de 4 a 32 letras, números, ponto, hífen ou sublinhado. A ativação será confirmada após o pagamento e a preparação do acesso.</small></label>
+        <label>Plano<select name="desiredPlan" required disabled><option value="">Consultando os planos…</option></select></label>
+        <label class="check-row"><input name="consent" type="checkbox" required /> Autorizo contato pelo WhatsApp para este pedido. Isso não autoriza campanhas de marketing.</label>
+        <button class="btn btn-primary btn-block" type="submit" disabled>Ir para o pagamento</button>
         <p class="form-error" id="leadMessage"></p>
       </form>
     </section>

@@ -8,7 +8,7 @@ export const POLICY_RESULTS = Object.freeze([
 export const TOOL_RISK_LEVELS = Object.freeze(['LOW', 'MEDIUM', 'HIGH']);
 
 const INTENT_TOOL_ALLOWLIST = Object.freeze({
-  GREETING: ['resolveCustomer', 'getCustomerContext'],
+  GREETING: ['resolveCustomer', 'getCustomerContext', 'listPlans'],
   RENEWAL_REQUEST: ['resolveCustomer', 'getCustomerContext', 'getSubscription', 'getPaymentStatus', 'getRenewalStatus', 'listPlans', 'getPaymentOptions', 'requestRenewal', 'createPaymentRequest'],
   PAYMENT_REQUEST: ['resolveCustomer', 'getCustomerContext', 'getSubscription', 'getPaymentStatus', 'getRenewalStatus', 'listPlans', 'getPaymentOptions', 'requestRenewal', 'createPaymentRequest'],
   PAYMENT_METHODS_QUERY: ['resolveCustomer', 'getCustomerContext', 'getPaymentOptions'],
@@ -25,7 +25,7 @@ const INTENT_TOOL_ALLOWLIST = Object.freeze({
   REFERRAL: ['resolveCustomer', 'getCustomerContext', 'requestHumanHandoff'],
   HUMAN_REQUEST: ['resolveCustomer', 'getCustomerContext', 'requestHumanHandoff','prepareSupportCase','escalateSupportCase'],
   COMPLAINT: ['resolveCustomer', 'getCustomerContext', 'getOpenSupportCases', 'requestHumanHandoff','prepareSupportCase','escalateSupportCase'],
-  UNKNOWN: ['resolveCustomer', 'getCustomerContext', 'requestHumanHandoff']
+  UNKNOWN: ['resolveCustomer', 'getCustomerContext', 'listPlans', 'requestHumanHandoff']
 });
 
 export class ConversationPolicyEngine {

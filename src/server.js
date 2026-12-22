@@ -58,18 +58,22 @@ import {
   resolveIdentity
 } from './services/gate-core.js';
 import { createCustomerContextSnapshot } from './services/customer-context.js';
-import { ConversationToolRegistry } from './services/conversation-tools.js';
-import { GateConversationAgent } from './services/conversation-agent.js';
-import { understandSemantically } from './services/conversation-understanding.js';
-import { SupportAgent } from './services/support-agent.js';
 import { SupportOperations } from './services/support-operations.js';
 import { PgSupportRepository, localSupportEnabled } from './services/support-repository.js';
 import { processWhatsAppRegistration } from './services/whatsapp-registration.js';
-import { GuidedSupportAgent } from './services/support-guidance.js';
 import { CustomerPortal } from './services/customer-portal.js';
 import { registerCustomerPortal } from './customer-portal-routes.js';
 import { WhatsAppCampaigns } from './services/whatsapp-campaigns.js';
 import { registerWhatsAppCampaignRoutes } from './whatsapp-campaign-routes.js';
+import { processGateConversation } from './services/conversation-runtime.js';
+import { handleAgentInboundMessage } from './services/whatsapp-agent-inbound.js';
+import { PgGrowthRepository } from './services/growth-repository.js';
+import { InstagramPublishing } from './services/instagram-publishing.js';
+import { SocialContentAgent } from './services/social-content-agent.js';
+import { automationOverview } from './services/automation-overview.js';
+import { registerAutomationRoutes } from './automation-routes.js';
+import { registerInstagramRoutes } from './instagram-routes.js';
+import { registerPublicCatalogRoutes, assertPublicLeadIsNew, assertReviewedPublicPlan } from './public-catalog-routes.js';
 import { PgCommandCenter, registerCommandCenter } from './services/command-center.js';
 import { PgConversationAgentRepository } from './services/conversation-operations.js';
 import { buildIdempotencyKey, renderChargeMessage } from './domain/billing.js';
@@ -298,6 +302,23 @@ async function campaignRuntime() {
   return new WhatsAppCampaigns({ db, config: runtimeConfig });
 }
 
+const growthRepository = new PgGrowthRepository(db);
+async function instagramRuntime() {
+  return new InstagramPublishing({db,config:await getRuntimeConfig(db,config)});
+}
+registerAutomationRoutes(app, {
+  protect, growth:growthRepository,
+  overview:async()=>automationOverview({db,config:await getRuntimeConfig(db,config),growth:growthRepository,
+    instagram:await instagramRuntime(),campaigns:await campaignRuntime()})
+});
+registerInstagramRoutes(app, {
+  protect,
+  instagram:Object.fromEntries(['list','create','updateDraft','preview','approve','cancel','reconcile'].map(method=>[
+    method,async(...args)=>(await instagramRuntime())[method](...args)
+  ])),
+  contentAgent:{suggest:async input=>new SocialContentAgent({db,config:await getRuntimeConfig(db,config)}).suggest(input)}
+});
+
 // Phase 06 has no activation path in production or mutable staging.
 if (localSupportEnabled()) {
   const supportRepository=new PgSupportRepository(db);
@@ -472,12 +493,7 @@ app.post(
   }
 );
 
-app.get('/api/public/plans', async () => {
-  const result = await db.query(
-    'SELECT code, name, duration_months, price_cents, description FROM plans WHERE active = true ORDER BY sort_order'
-  );
-  return { plans: result.rows };
-});
+registerPublicCatalogRoutes(app,{db});
 
 function requireBotSecret(request, reply) {
   const provided = String(request.headers['x-gate-one-bot-secret'] || '');
@@ -789,106 +805,11 @@ app.post('/api/v1/core/operations', async (request, reply) => {
         }),
         plan_code: z.enum(['monthly', 'quarterly', 'semiannual', 'annual']).optional()
       }), envelope.input);
-      const repository = new PgConversationAgentRepository(db);
-      const supportOperations = localSupportEnabled() ? new SupportOperations({repository:new PgSupportRepository(db),logger:request.log}) : null;
-      const registry = new ConversationToolRegistry({
-        maxToolCalls: supportOperations ? 12 : 8,
-        handlers: {
-          resolveCustomer: (toolInput) => resolveIdentity(db, toolInput),
-          getCustomerContext: (toolInput) => createCustomerContextSnapshot(db, {
-            customerId: toolInput.customer_id,
-            resolution: { status: 'MATCHED', matched_by: input.identity },
-            purpose: toolInput.purpose,
-            channel: toolInput.channel,
-            requestedScopes: toolInput.requested_scopes,
-            correlationId: toolInput.correlation_id,
-            recentMessageLimit: 12,
-            memoryLimit: 6,
-            logger: request.log
-          }),
-          getSubscription: async (toolInput) => {
-            const context = await getCustomerContext(db, toolInput.customer_id);
-            if (!context.subscription_id) {
-              throw Object.assign(new Error('Assinatura não encontrada.'), { code: 'SUBSCRIPTION_NOT_FOUND' });
-            }
-            return {
-              customer_id: context.customer_id,
-              subscription_id: context.subscription_id,
-              plan_id: context.plan_id,
-              plan_code: context.plan_code,
-              plan_name: context.plan_name,
-              status: context.subscription_status,
-              expires_at: context.expires_at
-            };
-          },
-          getExpiration: async (toolInput) => {
-            const context = await getCustomerContext(db, toolInput.customer_id);
-            if (!context.subscription_id) {
-              throw Object.assign(new Error('Assinatura não encontrada.'), { code: 'SUBSCRIPTION_NOT_FOUND' });
-            }
-            return { subscription_id: context.subscription_id, expires_at: context.expires_at };
-          },
-          listPlans: () => listActivePlans(db),
-          getPaymentOptions: async () => {
-            const runtime = await getRuntimeConfig(db, config);
-            runtime.PAYMENT_MODE = await getSetting(db, 'payment_mode', config.PAYMENT_MODE);
-            try { return await getMercadoPagoPaymentOptions(runtime); }
-            catch { throw Object.assign(new Error('PAYMENT_OPTIONS_UNAVAILABLE'), { code: 'PAYMENT_OPTIONS_UNAVAILABLE' }); }
-          },
-          getPaymentStatus: (toolInput) => paymentOperationStatus(db, {
-            customerId: toolInput.customer_id,
-            subscriptionId: toolInput.subscription_id || null
-          }),
-          getRenewalStatus: (toolInput) => renewalOperationStatus(db, {
-            customerId: toolInput.customer_id,
-            subscriptionId: toolInput.subscription_id || null
-          }),
-          requestRenewal: (toolInput) => renewalOperationStatus(db, {
-            customerId: toolInput.customer_id,
-            subscriptionId: toolInput.subscription_id || null
-          }),
-          createPaymentRequest: async (toolInput) => {
-            if (billingAutomation) return billingAutomation.requestPayment(toolInput);
-            throw Object.assign(
-              new Error('Provider autônomo permanece desabilitado fora do ambiente fake.'),
-              { code: 'HUMAN_ACTION_REQUIRED' }
-            );
-          },
-          getOpenSupportCases: (toolInput) => getOpenSupportCases(db, toolInput.customer_id),
-          openSupportCase: (toolInput) => openSupportCase(db, {
-            customerId: toolInput.customer_id,
-            category: toolInput.category || 'GENERAL',
-            summary: toolInput.summary,
-            message: toolInput.message || null,
-            requestId: toolInput.idempotency_key,
-            correlationId: toolInput.correlation_id,
-            actor: { type: 'AGENT', id: 'gate-conversation-agent' }
-          }),
-          requestHumanHandoff: (toolInput) => repository.requestHandoff({
-            ...toolInput,
-            requested_by: { type: 'AGENT', id: 'gate-conversation-agent' }
-          }),
-          ...(supportOperations?.handlers() || {})
-        }
-      });
-      const agent = new GateConversationAgent({
-        repository, registry, supportAgent:supportOperations ? new SupportAgent() : new GuidedSupportAgent(),
-        semanticInterpreter: async (message) => {
-          const enabled = await getSetting(db, 'ai_whatsapp_enabled', config.AI_WHATSAPP_ENABLED);
-          if (!enabled) return null;
-          return understandSemantically(await getRuntimeConfig(db, config), message);
-        },
-        logger: request.log
-      });
-      data = await agent.process({
-        conversationId: input.conversation_id,
-        messageId: input.message.id,
-        text: input.message.text,
-        contentType: input.message.content_type,
-        identity: input.identity,
-        correlationId: envelope.correlation_id,
-        planCode: input.plan_code || null
-      });
+      data = await processGateConversation({db,config,billingAutomation,logger:request.log,input:{
+        conversationId:input.conversation_id,messageId:input.message.id,text:input.message.text,
+        contentType:input.message.content_type,identity:input.identity,
+        correlationId:envelope.correlation_id,planCode:input.plan_code || null
+      }});
     } else if (envelope.action === 'subscription.get') {
       const context = await getCustomerContext(db, parse(z.uuid(), envelope.subject.id));
       if (!context.subscription_id) {
@@ -1148,8 +1069,9 @@ app.post('/api/integrations/whatsapp/assistant', async (request, reply) => {
     }),
     request.body
   );
+  const runtimeConfig = await getRuntimeConfig(db, config);
   const enabled = await getSetting(db, 'ai_whatsapp_enabled', config.AI_WHATSAPP_ENABLED);
-  if (!enabled || !config.OPENAI_API_KEY) return { message: null, reason: 'ai_disabled' };
+  if (!enabled || !runtimeConfig.OPENAI_API_KEY) return { message: null, reason: 'ai_disabled' };
   const phone = normalizePhone(body.whatsapp);
   const customer = await db.query(
     `SELECT id FROM customers WHERE whatsapp_e164 = $1 LIMIT 1`,
@@ -1157,7 +1079,6 @@ app.post('/api/integrations/whatsapp/assistant', async (request, reply) => {
   );
   if (!customer.rows[0]) return { message: null, reason: 'customer_not_found' };
   try {
-    const runtimeConfig = await getRuntimeConfig(db, config);
     const answer = await answerCustomerQuestion({
       db,
       config: runtimeConfig,
@@ -1343,6 +1264,8 @@ app.post(
         whatsapp: z.string().min(10).max(30),
         desiredLogin: z.string().min(4).max(32),
         desiredPlan: z.enum(['monthly', 'quarterly', 'semiannual', 'annual']).optional(),
+        expectedPriceCents: z.number().int().positive().optional(),
+        expectedDurationMonths: z.number().int().positive().optional(),
         campaign: z.string().max(100).optional(),
         consent: z.literal(true)
       }),
@@ -1358,12 +1281,14 @@ app.post(
       PAYMENT_MODE: await getSetting(db, 'payment_mode', config.PAYMENT_MODE)
     };
     const created = await db.transaction(async (client) => {
+      await assertPublicLeadIsNew(client,phone);
       const planResult = await client.query(
-        'SELECT * FROM plans WHERE code = $1 AND active = true',
+        'SELECT * FROM plans WHERE code = $1 AND active = true FOR SHARE',
         [body.desiredPlan]
       );
       const plan = planResult.rows[0];
       if (!plan) throw Object.assign(new Error('Plano indisponível.'), { statusCode: 409 });
+      assertReviewedPublicPlan(plan,body);
       const loginInUse = await client.query(
         `SELECT id FROM customers
           WHERE lower(COALESCE(bitpanel_reference, '')) = $1
@@ -1383,13 +1308,11 @@ app.post(
       const customer = await client.query(
         `INSERT INTO customers (name, email, whatsapp_e164, bitpanel_reference, source, status, consent_contact)
          VALUES ($1, $2, $3, $4, 'landing_page', 'lead', true)
-         ON CONFLICT (whatsapp_e164) DO UPDATE
-           SET name = EXCLUDED.name, email = EXCLUDED.email,
-               bitpanel_reference = EXCLUDED.bitpanel_reference,
-               consent_contact = true, updated_at = now()
+         ON CONFLICT (whatsapp_e164) DO NOTHING
          RETURNING id, name, email, bitpanel_reference`,
         [body.name, body.email.toLowerCase(), phone, desiredLogin]
       );
+      if (!customer.rows[0]) throw Object.assign(new Error('Para continuar com segurança, acesse sua área do cliente ou fale pelo WhatsApp.'), {statusCode:409,code:'PUBLIC_CUSTOMER_EXISTS'});
       let subscription = await client.query(
         `SELECT id, expires_on::text FROM subscriptions
           WHERE customer_id = $1 AND status <> 'cancelled'
@@ -1444,6 +1367,8 @@ app.post(
         ...charge.rows[0]
       };
     });
+    try { await growthRepository.captureWebLead(created.leadId); }
+    catch { request.log.warn({code:'GROWTH_WEB_CAPTURE_UNAVAILABLE'},'Acompanhamento comercial aguardando atualização.'); }
     const preference = await createCheckoutPreference(runtimeConfig, created);
     await db.query(
       `UPDATE charges
@@ -1489,6 +1414,9 @@ app.post(
       ...(await getRuntimeConfig(db, config)),
       WHATSAPP_MODE: whatsappMode
     };
+    if (config.AI_GROWTH_ENABLED && (whatsappMode !== 'live' || !runtimeConfig.META_APP_SECRET || !runtimeConfig.WHATSAPP_PHONE_NUMBER_ID)) {
+      return reply.code(503).send({code:'WHATSAPP_CONNECTION_REQUIRED',error:'Canal oficial aguardando configuração.'});
+    }
     if (
       !verifyMetaSignature(
         runtimeConfig,
@@ -1500,13 +1428,20 @@ app.post(
     }
     if (!queues) return reply.code(503).send({ error: 'Redis indisponível.' });
     const messages = parseWhatsAppWebhook(request.body);
+    let unavailable = false;
     for (const inbound of messages) {
       try {
-        await handleInboundMessage({ db, queues, config: runtimeConfig, inbound });
+        if (config.AI_GROWTH_ENABLED) {
+          if (inbound.phoneNumberId !== runtimeConfig.WHATSAPP_PHONE_NUMBER_ID) continue;
+          await handleAgentInboundMessage({db,queues,config:runtimeConfig,inbound,
+            processConversation:input=>processGateConversation({db,config:runtimeConfig,billingAutomation,logger:request.log,input})});
+        } else await handleInboundMessage({ db, queues, config: runtimeConfig, inbound });
       } catch (error) {
-        app.log.error({ messageId: inbound.id, error: error.message }, 'Falha no atendimento');
+        unavailable = true;
+        app.log.error({ messageId: inbound.id, code:'WHATSAPP_INBOUND_UNAVAILABLE' }, 'Falha no atendimento');
       }
     }
+    if (unavailable) return reply.code(503).send({code:'WHATSAPP_INBOUND_UNAVAILABLE',error:'Atendimento temporariamente indisponível.'});
     return { received: true };
   }
 );
@@ -2714,11 +2649,14 @@ app.get('/api/admin/settings', { preHandler: protect(CAPABILITIES.SETTINGS_READ)
       whatsapp: status.configured.whatsapp || whatsappQr,
       whatsappQr,
       whatsappCloud: status.configured.whatsapp,
+      instagram: status.configured.instagram,
       bitpanel: status.configured.bitpanel,
       bitpanelSession: status.configured.bitpanelSession,
       openai: status.configured.openai
     },
-    mercadoPago
+    mercadoPago,
+    instagramConfig:{accountId:status.runtime.INSTAGRAM_ACCOUNT_ID || '',loginType:status.runtime.INSTAGRAM_LOGIN_TYPE || 'instagram',
+      graphVersion:status.runtime.INSTAGRAM_GRAPH_VERSION || 'v27.0',mediaAllowedHosts:status.runtime.INSTAGRAM_MEDIA_ALLOWED_HOSTS || ''}
   };
 });
 
@@ -2839,7 +2777,7 @@ app.put('/api/admin/integrations/:provider', {
   preHandler: protect(CAPABILITIES.INTEGRATION_MANAGE, { mutation: true, stepUp: true })
 }, async (request) => {
   const provider = parse(
-    z.enum(['mercadopago', 'whatsapp', 'bitpanel', 'openai']),
+    z.enum(['mercadopago', 'whatsapp', 'bitpanel', 'openai', 'instagram']),
     request.params.provider
   );
   const body = parse(z.record(z.string(), z.union([z.string(), z.number()])), request.body || {});
@@ -2876,7 +2814,7 @@ app.post('/api/admin/integrations/:provider/test', {
   preHandler: protect(CAPABILITIES.INTEGRATION_MANAGE, { mutation: true })
 }, async (request) => {
   const provider = parse(
-    z.enum(['mercadopago', 'whatsapp', 'bitpanel', 'openai']),
+    z.enum(['mercadopago', 'whatsapp', 'bitpanel', 'openai', 'instagram']),
     request.params.provider
   );
   const runtimeConfig = {
@@ -2888,6 +2826,7 @@ app.post('/api/admin/integrations/:provider/test', {
         }
       : {})
   };
+  if (provider === 'instagram') return (await instagramRuntime()).testConnection();
   if (provider === 'bitpanel') {
     try {
       return await testBitPanelConnection(runtimeConfig);
@@ -3036,6 +2975,7 @@ app.setErrorHandler((error, request, reply) => {
     );
   }
   reply.code(statusCode).send({
+    ...(['PUBLIC_CATALOG_CHANGED','PUBLIC_CUSTOMER_EXISTS'].includes(error.code) ? {code:error.code} : {}),
     error:
       error.code === '23505'
         ? 'Já existe um cadastro com esses dados.'

@@ -1,6 +1,8 @@
 import { createCommandCenter } from './command-center.js';
 import { createNavigation } from './navigation.js';
 import { createCampaigns } from './campaigns.js';
+import { createAutomation } from './automation.js';
+import { createInstagram } from './instagram.js';
 
 const state = {
   user: null,
@@ -55,7 +57,7 @@ async function api(path, options = {}) {
     });
     return api(path, { ...options, stepUpRetry: false });
   }
-  if (!response.ok) throw new Error(body.error || body.message || 'Não foi possível concluir.');
+  if (!response.ok) throw Object.assign(new Error(body.error || body.message || 'Não foi possível concluir.'), {code: body.code});
   return body;
 }
 
@@ -78,6 +80,8 @@ function showApp() {
   $('#adminName').textContent = state.user.name.split(/\s+/)[0];
   $('#avatar').textContent = state.user.name.slice(0, 1).toUpperCase();
   campaigns.updateAccess();
+  automation.updateAccess();
+  instagram.updateAccess();
 }
 
 const titles = {
@@ -89,6 +93,8 @@ const titles = {
   renewals: ['AUTOMAÇÃO BITPANEL', 'Renovações'],
   leads: ['VENDAS AUTOMÁTICAS', 'Captação'],
   campaigns: ['COMUNICAÇÃO COM CLIENTES', 'Campanhas'],
+  agents: ['ATENDIMENTO E CRESCIMENTO', 'Agentes'],
+  instagram: ['PRESENÇA DO GATE', 'Instagram'],
   assistant: ['INTELIGÊNCIA OPERACIONAL', 'Assistente IA'],
   settings: ['SEGURANÇA E INTEGRAÇÕES', 'Configurações']
 };
@@ -105,7 +111,12 @@ const campaigns = createCampaigns({
   canManage: () => hasCampaignCapability('campaign.manage')
 });
 
+const automation = createAutomation({api,toast,canRead:()=>hasCampaignCapability('automation.read'),canManage:()=>hasCampaignCapability('automation.manage')});
+const instagram = createInstagram({api,toast,canRead:()=>hasCampaignCapability('social.read'),canManage:()=>hasCampaignCapability('social.manage')});
+
 async function navigate(page) {
+  if (page === 'agents' && !hasCampaignCapability('automation.read')) return;
+  if (page === 'instagram' && !hasCampaignCapability('social.read')) return;
   if (page === 'campaigns' && !hasCampaignCapability('campaign.read')) return;
   $$('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.page === page));
   $$('.page').forEach((panel) => panel.classList.toggle('active', panel.dataset.pagePanel === page));
@@ -122,6 +133,8 @@ async function navigate(page) {
   if (page === 'renewals') await loadRenewals();
   if (page === 'leads') await loadLeads();
   if (page === 'campaigns') await campaigns.load();
+  if (page === 'agents') await automation.load();
+  if (page === 'instagram') await instagram.load();
   if (page === 'assistant') await loadAssistant();
   if (page === 'settings') await loadSettings();
 }
@@ -373,19 +386,19 @@ function automationReadiness(settingsResult) {
         : 'Teste a conexão e ative o modo real.'
     },
     {
-      ready: settings.renewal_requires_approval === false,
-      label: 'Renovação após pagamento',
-      note: settings.renewal_requires_approval === false
-        ? 'Pagamento aprovado entra automaticamente na fila do BitPanel.'
-        : 'Cada renovação ainda precisa de aprovação manual.'
+      ready: settings.renewal_requires_approval === true,
+      label: 'Proteção das renovações',
+      note: settings.renewal_requires_approval === true
+        ? 'Exceções automáticas dependem da política validada. Confira a página Agentes.'
+        : 'Confira os controles de revisão e a política na página Agentes.'
     },
     {
       ready: Boolean(integrations.whatsapp),
-      label: 'WhatsApp operacional',
+      label: 'WhatsApp configurado',
       note: integrations.whatsappQr
-        ? 'Atendimento conectado por QR, com áudio, imagens e PDF.'
+        ? 'Configuração por QR cadastrada. Confirme a sessão do WhatsApp.'
         : integrations.whatsappCloud
-          ? 'Canal oficial da Meta configurado.'
+          ? 'Configuração da Cloud API cadastrada. Confirme a conexão na Meta.'
           : 'Conecte o serviço do WhatsApp para mensagens e confirmações.'
     }
   ];
@@ -713,6 +726,11 @@ async function loadSettings() {
   const result = await api('/api/admin/settings');
   state.settings = result;
   const settings = result.settings;
+  const instagramConfig = result.instagramConfig || {};
+  for (const [field,key] of Object.entries({INSTAGRAM_ACCOUNT_ID:'accountId',INSTAGRAM_LOGIN_TYPE:'loginType',INSTAGRAM_GRAPH_VERSION:'graphVersion',INSTAGRAM_MEDIA_ALLOWED_HOSTS:'mediaAllowedHosts'})) {
+    const input = document.querySelector(`[data-provider="instagram"] [name="${field}"]`);
+    if (input && instagramConfig[key] !== undefined) input.value = instagramConfig[key];
+  }
   $('#globalPause').checked = Boolean(settings.global_pause);
   $('#salesMode').value = settings.sales_mode || 'approval';
   $('#paymentMode').value = settings.payment_mode || 'simulation';

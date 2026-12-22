@@ -69,7 +69,7 @@ function courtesyContinuation(previous, customerId) {
 }
 
 function resultFromStored(stored) {
-  const suppressReply = stored.outcome === 'HANDOFF_PENDING' || Boolean(stored.response_facts?.handoff_id);
+  const suppressReply = stored.outcome === 'HANDOFF_PENDING' || stored.outcome === 'GROWTH_OPTED_OUT_SILENT' || Boolean(stored.response_facts?.handoff_id);
   return {
     contract: 'GateConversationTurn.v1',
     handled: true,
@@ -88,12 +88,13 @@ function resultFromStored(stored) {
 }
 
 export class GateConversationAgent {
-  constructor({ repository, registry, renewalAgent = new RenewalAgent(), supportAgent = null, semanticInterpreter = null, logger = null } = {}) {
+  constructor({ repository, registry, renewalAgent = new RenewalAgent(), supportAgent = null, growthAgent = null, semanticInterpreter = null, logger = null } = {}) {
     if (!repository || !registry) throw new Error('GateConversationAgent requer repository e tool registry.');
     this.repository = repository;
     this.registry = registry;
     this.renewalAgent = renewalAgent;
     this.supportAgent = supportAgent;
+    this.growthAgent = growthAgent;
     this.semanticInterpreter = semanticInterpreter;
     this.logger = logger;
   }
@@ -184,7 +185,21 @@ export class GateConversationAgent {
           }
         }
 
-        if (activeHandoff) {
+        let growth = null;
+        const humanPriority = ['HUMAN_REQUEST','COMPLAINT','CANCELLATION_REQUEST'].includes(intentResult.primary_intent);
+        if (this.growthAgent && resolution.status !== 'AMBIGUOUS' &&
+            ((!activeHandoff && !courtesyReply && !humanPriority) || this.growthAgent.isOptOut(text)) &&
+            (!customerId || await this.growthAgent.isEligibleCustomer(customerId))) {
+          growth = await this.growthAgent.handle({identity,conversationId,messageId,text,contentType,
+            intentResult,planCode,turn:discoveryTurn});
+        }
+        if (growth?.handled) {
+          responseFacts = mergeResponseFacts(responseFacts,{customer_id:customerId,...growth.facts});
+          outcome = growth.outcome;
+          conversationState = growth.conversationState;
+          proposedAction = 'GrowthAgent';
+          supportEligible = true;
+        } else if (activeHandoff) {
           responseFacts = mergeResponseFacts(responseFacts,{handoff_id:activeHandoff.handoff_id});
           outcome = 'HANDOFF_PENDING';
           autonomous = false;
@@ -222,6 +237,7 @@ export class GateConversationAgent {
               idempotency_key: `${idempotencyKey}:handoff`
             });
             responseFacts = mergeResponseFacts(responseFacts, { handoff_id: handoff.handoff_id });
+            await this.growthAgent?.noteHandoff({identity,conversationId,messageId}).catch(() => null);
             outcome = 'HANDOFF_CREATED';
             autonomous = false;
             conversationState = 'human_handoff';
@@ -474,7 +490,7 @@ export class GateConversationAgent {
         response_text: responseText,
         outcome,
         conversation_state: conversationState,
-        suppress_reply: outcome === 'HANDOFF_PENDING',
+        suppress_reply: outcome === 'HANDOFF_PENDING' || outcome === 'GROWTH_OPTED_OUT_SILENT',
         tool_calls: toolCalls.map((call) => ({
           tool: call.tool,
           status: call.status,

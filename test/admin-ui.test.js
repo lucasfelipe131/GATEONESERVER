@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 
 test('todos os IDs usados pelo painel existem no HTML e não se repetem', async () => {
   const [html, script] = await Promise.all([
@@ -34,5 +35,21 @@ test('painel mostra prioridades, prontidão e central de atendimentos', async ()
   assert.match(html, /id="automationReadinessDashboard"/);
   assert.match(html, /data-page-panel="conversations"/);
   assert.match(script, /async function loadConversations/);
-  assert.match(script, /Pagamento aprovado entra automaticamente na fila do BitPanel/);
+  const start = script.indexOf('function automationReadiness(');
+  const end = script.indexOf('\nfunction renderAutomationReadiness(', start);
+  assert.ok(start >= 0 && end > start);
+  const readiness = runInNewContext(`(${script.slice(start, end)})`);
+  for (const approval of [true, false]) {
+    const rows = readiness({settings:{global_pause:true,renewal_requires_approval:approval},
+      integrations:{whatsapp:true,whatsappQr:true}});
+    const renewal = rows.find(row => row.label === 'Proteção das renovações');
+    assert.equal(renewal.ready, approval);
+    assert.match(renewal.note, /política.*Agentes/);
+    assert.doesNotMatch(renewal.note, /Cada renovação.*manual|automaticamente na fila/);
+    const whatsapp = rows.find(row => row.label === 'WhatsApp configurado');
+    assert.equal(whatsapp.ready, true);
+    assert.match(whatsapp.note, /Confirme a sessão/);
+    assert.doesNotMatch(whatsapp.note, /conectado por QR/);
+  }
+  assert.equal(readiness({settings:{},integrations:{}}).find(row => row.label === 'WhatsApp configurado').ready,false);
 });
