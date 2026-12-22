@@ -1,4 +1,5 @@
 import { getSetting } from '../db.js';
+import { randomUUID } from 'node:crypto';
 import { getRuntimeConfig } from '../integrations/runtime-config.js';
 import { getMercadoPagoPaymentOptions } from '../integrations/mercadopago.js';
 import {
@@ -17,6 +18,40 @@ import { PgSupportRepository, localSupportEnabled } from './support-repository.j
 import { GrowthAgent, qualifyLeadSemantically } from './growth-agent.js';
 import { PgGrowthRepository } from './growth-repository.js';
 import { normalizePhone } from '../security.js';
+
+function pausedTurn(input, turn = {}) {
+  return {
+    contract: 'GateConversationTurn.v1', handled: true, duplicate: turn.duplicate === true,
+    decision_id: turn.decision_id || null, customer_id: null, context_snapshot_id: null,
+    correlation_id: turn.correlation_id || input.correlationId || randomUUID(), intent: 'UNKNOWN', intents: [], confidence: 0,
+    proposed_action: null, policy_result: 'DENY', response_status: 'SAFE_FALLBACK',
+    response_facts: {}, conversation_state: null, tool_calls: [],
+    response_text: '', suppress_reply: true, outcome: 'GLOBAL_PAUSE'
+  };
+}
+
+async function honorPausedOptOut(db, input) {
+  const identity = input.identity;
+  if (!['WHATSAPP','PHONE'].includes(identity?.type) ||
+      !['core','whatsapp'].includes(identity.provider || 'core') ||
+      !['TEXT','AUDIO'].includes(input.contentType || 'TEXT') ||
+      typeof identity.value !== 'string' || !/^\+?55\d{10,11}$/.test(identity.value.trim())) return;
+  const text = String(input.text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!/^(?:SAIR|PARE|PARAR|STOP|CANCELAR MENSAGENS|REMOVER MEU NUMERO|NAO QUERO (?:MAIS )?(?:MENSAGENS|AVISOS)|NAO QUERO RECEBER (?:MENSAGENS|OFERTAS|PROPAGANDAS)|NAO ME MANDE (?:MENSAGENS|OFERTAS))$/.test(text)) return;
+  let phone;
+  try { phone = normalizePhone(identity.value); } catch { return; }
+  const aliases = [phone, phone.slice(2)];
+  if (phone.length === 13 && phone[4] === '9') {
+    const older = phone.slice(0, 4) + phone.slice(5);
+    aliases.push(older, older.slice(2));
+  }
+  await db.transaction(client => client.query(`UPDATE customers
+    SET consent_contact=false,opt_out_at=COALESCE(opt_out_at,now()),updated_at=now()
+    WHERE regexp_replace(COALESCE(whatsapp_e164,''),'[^0-9]','','g')=ANY($1::text[])`, [aliases]));
+  await new PgGrowthRepository(db).optOut(phone, { source: 'whatsapp_inbound',
+    messageId: input.messageId, conversationId: input.conversationId });
+}
 
 export async function resolveConversationIdentity(db, identity) {
   const type = String(identity?.type || '').toUpperCase();
@@ -50,6 +85,15 @@ export async function resolveConversationIdentity(db, identity) {
 // Both Cloud API and the QR/Core integration use the same identity, policy,
 // authoritative billing handlers and durable conversation decisions.
 export async function processGateConversation({ db, config, billingAutomation, logger, input }) {
+  const runtime = await getRuntimeConfig(db, config);
+  const growthEnabled = runtime.AI_GROWTH_ENABLED === true;
+  const paused = () => getSetting(db, 'global_pause', runtime.GLOBAL_PAUSE ?? true);
+  if (growthEnabled && await paused()) {
+    // The QR/Core entry point shares the Cloud pause boundary. Withdrawal is
+    // still durable, including legacy phone aliases, while every reply is silent.
+    await honorPausedOptOut(db, input);
+    return pausedTurn(input);
+  }
   const repository = new PgConversationAgentRepository(db);
   const supportOperations = localSupportEnabled()
     ? new SupportOperations({ repository: new PgSupportRepository(db), logger }) : null;
@@ -120,7 +164,6 @@ export async function processGateConversation({ db, config, billingAutomation, l
       ...(supportOperations?.handlers() || {})
     }
   });
-  const runtime = await getRuntimeConfig(db, config);
   const aiEnabled = await getSetting(db, 'ai_whatsapp_enabled', config.AI_WHATSAPP_ENABLED);
   const agent = new GateConversationAgent({
     repository, registry,
@@ -138,5 +181,12 @@ export async function processGateConversation({ db, config, billingAutomation, l
     },
     logger
   });
-  return agent.process(input);
+  const result = await agent.process(input);
+  // A tool or optional model call may outlive the initial pause check. Existing
+  // financial executors keep their own submit checks; no late reply escapes.
+  if (growthEnabled && await paused()) {
+    await honorPausedOptOut(db, input);
+    return pausedTurn(input, result);
+  }
+  return result;
 }

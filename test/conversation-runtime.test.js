@@ -108,3 +108,103 @@ test('shared runtime connects inbound acquisition and existing renewal without a
     assert.equal(networkCalls, 0);
   } finally { globalThis.fetch = fetchBefore; await pg.close(); }
 });
+
+test('growth runtime honors effective pause on Core/QR and preserves withdrawal', async t => {
+  const pg = new PGlite({ extensions: { pgcrypto } }), db = adapter(pg);
+  const config = { AI_GROWTH_ENABLED: true, AI_WHATSAPP_ENABLED: false, GLOBAL_PAUSE: false,
+    PUBLIC_BASE_URL: 'https://gate.example', COOKIE_SECRET: 'synthetic-cookie-secret-with-32-characters' };
+  let billingCalls = 0;
+  const billingAutomation = { requestPayment: async () => { billingCalls++; throw new Error('FINANCIAL_TOOL_FORBIDDEN'); } };
+  const request = (phone, text, extra = {}) => ({ conversationId: `whatsapp:${phone}`, messageId: randomUUID(),
+    text, contentType: 'TEXT', identity: { type: 'WHATSAPP', value: phone, provider: 'whatsapp' },
+    correlationId: randomUUID(), ...extra });
+  const execute = (input, overrides = {}) => processGateConversation({ db, config: { ...config, ...overrides }, billingAutomation, input });
+  const pause = value => db.query(`INSERT INTO system_settings(key,value) VALUES('global_pause',$1::jsonb)
+    ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, [JSON.stringify(value)]);
+  const count = async table => Number((await db.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n);
+  const assertPaused = (turn, input) => {
+    assert.equal(turn.contract, 'GateConversationTurn.v1'); assert.equal(turn.handled, true);
+    assert.equal(turn.outcome, 'GLOBAL_PAUSE'); assert.equal(turn.suppress_reply, true);
+    assert.equal(turn.response_text, ''); assert.equal(turn.correlation_id, input.correlationId);
+    assert.deepEqual(turn.response_facts, {}); assert.deepEqual(turn.tool_calls, []);
+    assert.equal(turn.customer_id, null); assert.equal(turn.proposed_action, null);
+    assert.equal(turn.policy_result, 'DENY'); assert.equal(turn.response_status, 'SAFE_FALLBACK');
+  };
+  try {
+    await migrateDatabase(db);
+    const planId = randomUUID();
+    await db.query(`INSERT INTO plans(id,code,name,duration_months,price_cents) VALUES($1,'monthly','Mensal atual',1,4321)`, [planId]);
+    await pause(true);
+    await t.test('database pause prevents acquisition state, agent decisions and financial tools', async () => {
+      const input = request('5511988861001', 'Quero conhecer os planos');
+      const result = await execute(input); assertPaused(result, input);
+      assert.deepEqual(result.tool_calls, []); assert.equal(result.customer_id, null);
+      assert.equal(await count('growth_lead_profiles'), 0); assert.equal(await count('leads'), 0);
+      assert.equal(await count('agent_decisions'), 0); assert.equal(await count('customers'), 0);
+      assert.equal(await count('charges'), 0); assert.equal(billingCalls, 0);
+    });
+    await t.test('existing customer renewal is also silent before any tool while the new feature is paused', async () => {
+      const phone = '5511988861002', customerId = randomUUID();
+      await db.query("INSERT INTO customers(id,name,whatsapp_e164,status,consent_contact) VALUES($1,'Synthetic paused',$2,'active',true)", [customerId, phone]);
+      await db.query(`INSERT INTO subscriptions(customer_id,plan_id,starts_on,expires_on,status)
+        VALUES($1,$2,CURRENT_DATE,CURRENT_DATE+10,'active')`, [customerId, planId]);
+      const input = request(phone, 'Quero renovar mensal');
+      const result = await execute(input); assertPaused(result, input);
+      assert.deepEqual(result.tool_calls, []); assert.equal(await count('agent_decisions'), 0);
+      assert.equal(await count('charges'), 0); assert.equal(billingCalls, 0);
+    });
+    await t.test('SAIR persists every customer phone alias and the lead opt-out without replying or resetting consent', async () => {
+      const phone = '5511988861003', older = phone.slice(0,4) + phone.slice(5);
+      for (const alias of [`+${phone}`, older]) await db.query(`INSERT INTO customers(name,whatsapp_e164,status,consent_contact)
+        VALUES('Synthetic withdrawal',$1,'active',true)`, [alias]);
+      const input = request(phone, 'Saír!');
+      assertPaused(await execute(input), input);
+      const contacts = (await db.query('SELECT consent_contact,opt_out_at FROM customers WHERE whatsapp_e164=ANY($1::text[])', [[`+${phone}`, older]])).rows;
+      assert.equal(contacts.length, 2); assert.ok(contacts.every(row => row.consent_contact === false && row.opt_out_at));
+      const profile = (await db.query('SELECT * FROM growth_lead_profiles WHERE whatsapp_e164=$1', [phone])).rows[0];
+      assert.equal(profile.contact_opt_out, true); assert.equal(profile.stage, 'OPTED_OUT');
+      assertPaused(await execute(input), input);
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM growth_lead_profiles WHERE whatsapp_e164=$1', [phone])).rows[0].n, 1);
+      const greeting = request(phone, 'Oi'); assertPaused(await execute(greeting), greeting);
+      assert.equal((await db.query('SELECT contact_opt_out FROM growth_lead_profiles WHERE whatsapp_e164=$1', [phone])).rows[0].contact_opt_out, true);
+    });
+    await t.test('malformed identity and a document caption cannot withdraw contact from a valid customer', async () => {
+      const phone = '5511988861004';
+      await db.query("INSERT INTO customers(name,whatsapp_e164,status,consent_contact) VALUES('Synthetic untouched',$1,'active',true)", [phone]);
+      const malformed = request(phone, 'SAIR', { identity: { type: 'WHATSAPP', provider: 'whatsapp', value: `number=${phone}` } });
+      assertPaused(await execute(malformed), malformed);
+      const document = request(phone, 'SAIR', { contentType: 'DOCUMENT' });
+      assertPaused(await execute(document), document);
+      const contact = (await db.query('SELECT consent_contact,opt_out_at FROM customers WHERE whatsapp_e164=$1', [phone])).rows[0];
+      assert.equal(contact.consent_contact, true); assert.equal(contact.opt_out_at, null);
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM growth_lead_profiles WHERE whatsapp_e164=$1', [phone])).rows[0].n, 0);
+    });
+    await t.test('feature false keeps the legacy Core plan response even with the pause setting present', async () => {
+      const response = await execute(request('5511988861005', 'Quais os valores dos planos?'), { AI_GROWTH_ENABLED: false });
+      assert.notEqual(response.outcome, 'GLOBAL_PAUSE'); assert.match(response.response_text, /Mensal atual/);
+      assert.match(response.response_text, /43,21/);
+    });
+    await t.test('pause arriving during catalogue lookup suppresses the late reply after processing', async () => {
+      await pause(false);
+      const phone = '5511988861006';
+      const first = await execute(request(phone, 'Quero conhecer os planos'), { GLOBAL_PAUSE: true });
+      assert.equal(first.outcome, 'GROWTH_QUALIFYING', 'effective database false overrides environment pause');
+      await execute(request(phone, 'Ana Sintetica'));
+      const originalQuery = db.query;
+      let changed = false;
+      db.query = async (sql, params) => {
+        const result = await originalQuery(sql, params);
+        if (!changed && sql.includes('FROM plans WHERE active = true ORDER BY sort_order')) {
+          changed = true;
+          await originalQuery("UPDATE system_settings SET value='true'::jsonb WHERE key='global_pause'");
+        }
+        return result;
+      };
+      try {
+        const input = request(phone, 'Smart TV Samsung'), result = await execute(input);
+        assert.equal(changed, true); assertPaused(result, input);
+        assert.equal(await count('charges'), 0); assert.equal(billingCalls, 0);
+      } finally { db.query = originalQuery; }
+    });
+  } finally { await pg.close(); }
+});
