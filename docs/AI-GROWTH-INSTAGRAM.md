@@ -12,7 +12,7 @@ O GATE usa o mesmo orquestrador de conversa no Core/QR e, quando a nova esteira 
 
 ## Configuração e implantação
 
-Aplicar as migrations `0011_ai_growth_agents.sql` e `0012_instagram_publishing.sql` pelo runner controlado, antes de iniciar o novo web e o novo worker. A `0011` permite registrar mensagens de interessados sem criar uma identidade de cliente. A `0012` acrescenta Instagram aos provedores de credenciais criptografadas. Preserve `COOKIE_SECRET`.
+Aplicar as migrations `0011_ai_growth_agents.sql` e `0012_instagram_publishing.sql` pelo runner controlado, antes de iniciar o novo web e o novo worker. A `0011` permite registrar mensagens de interessados sem criar uma identidade de cliente. A `0012` acrescenta Instagram aos provedores de credenciais criptografadas. Preserve `COOKIE_SECRET`. Faça backup antes da aplicação. O catálogo de migrations do runner antigo não reconhece `0011`/`0012`: uma reversão deve preservar o novo catálogo e corrigir o código por uma nova versão, ou seguir um procedimento explícito de restauração. Não reinicie um build antigo sobre o banco migrado como tentativa de rollback.
 
 Os recursos novos iniciam desativados:
 
@@ -30,7 +30,7 @@ Configure a conta profissional, o token, o modo de login e os domínios das imag
 
 Para o WhatsApp Cloud, configure Phone Number ID, WABA ID, token, segredo do app e token do webhook. O callback é `/webhooks/whatsapp`. A nova esteira só aceita mensagens assinadas do número configurado e dentro da janela de resposta; o worker confere novamente janela, destino, saída e atendimento humano antes do envio. Falha de fila ou processamento retorna erro recuperável ao webhook, com recibo durável e identificador estável para impedir repetição da ação.
 
-Habilite `AI_GROWTH_ENABLED=true` no web depois da validação dos canais. A qualificação determinística continua disponível se a OpenAI ficar indisponível. A interpretação semântica opcional requer a chave OpenAI salva e `ai_whatsapp_enabled=true`. O serviço QR existente mantém sua sessão e seus segredos próprios.
+Habilite `AI_GROWTH_ENABLED=true` no web depois da validação dos canais. A qualificação determinística continua disponível se a OpenAI ficar indisponível. A interpretação semântica opcional requer a chave OpenAI salva e `ai_whatsapp_enabled=true`. O serviço QR existente mantém sua sessão e seus segredos próprios. Antes de ativar captação por QR, valide o gateway atual com IDs estáveis, descarte de mensagens próprias/grupos e respeito a `suppress_reply`, saída e atendimento humano; a presença das variáveis não comprova essas condições. O runtime compartilhado bloqueia novos turnos sob pausa e suprime uma resposta que terminar depois da pausa, preservando a revogação de contato.
 
 Habilite `INSTAGRAM_PUBLISHING_ENABLED=true` no web e no worker somente depois de testar a conta e conferir o calendário. `system_settings.global_pause` prevalece sobre o fallback do ambiente e bloqueia publicações e mensagens novas. Os controles financeiros não são alterados pela habilitação desses recursos.
 
