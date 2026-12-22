@@ -37,6 +37,8 @@ import { appendOutboxEvent } from './core/outbox.js';
 import { startStagingOutbox } from './services/staging-outbox.js';
 import { WhatsAppCampaigns } from './services/whatsapp-campaigns.js';
 import { startCampaignPump } from './services/whatsapp-campaign-runtime.js';
+import { InstagramPublishing } from './services/instagram-publishing.js';
+import { agentDeliveryEligibility } from './services/whatsapp-agent-delivery.js';
 
 const config = loadConfig();
 const db = createDb(config.DATABASE_URL, { ssl: config.DATABASE_SSL });
@@ -168,6 +170,10 @@ async function processMessage(job) {
   if (job.name === 'send-core-notification') return deliverCoreNotification({db,config:runtimeConfig,notificationId:job.data.notificationId});
 
   if (job.name === 'send-free-text') {
+    if (job.data.source === 'whatsapp_agent') {
+      const eligibility = await agentDeliveryEligibility({db,job});
+      if (!eligibility.allowed) return {skipped:true,reason:eligibility.reason};
+    }
     const response = await sendText(runtimeConfig, job.data.to, job.data.text);
     await db.query(
       `INSERT INTO message_logs
@@ -678,6 +684,9 @@ async function start() {
   const campaignPump = config.WHATSAPP_CAMPAIGNS_ENABLED ? startCampaignPump({
     createCampaigns: async () => new WhatsAppCampaigns({ db, config: await effectiveConfig() })
   }) : null;
+  const instagramPump = config.INSTAGRAM_PUBLISHING_ENABLED ? startCampaignPump({
+    createCampaigns:async()=>new InstagramPublishing({db,config:await effectiveConfig()})
+  }) : null;
   const outboxRuntime = config.GATE_LIVE_BILLING_ENABLED
     ? startLiveOutbox({db,config,queues,workerId:`gate-live-worker:${randomUUID()}`})
     : startStagingOutbox({ db, workerId: `gate-worker:${randomUUID()}` });
@@ -754,6 +763,7 @@ async function start() {
 
   const shutdown = async () => {
     await campaignPump?.stop();
+    await instagramPump?.stop();
     await outboxRuntime?.stop();
     cron.stop();
     contentCron.stop();

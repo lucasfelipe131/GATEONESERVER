@@ -10,6 +10,7 @@ const ENV_FIELDS = {
   whatsapp: [
     'WHATSAPP_ACCESS_TOKEN',
     'WHATSAPP_PHONE_NUMBER_ID',
+    'WHATSAPP_BUSINESS_ACCOUNT_ID',
     'WHATSAPP_VERIFY_TOKEN',
     'META_APP_SECRET',
     'WHATSAPP_GRAPH_VERSION'
@@ -23,6 +24,10 @@ const ENV_FIELDS = {
     'BITPANEL_TV_PACKAGE',
     'BITPANEL_DEFAULT_CONNECTIONS',
     'BITPANEL_STORAGE_STATE'
+  ],
+  instagram: [
+    'INSTAGRAM_ACCOUNT_ID', 'INSTAGRAM_ACCESS_TOKEN', 'INSTAGRAM_GRAPH_VERSION',
+    'INSTAGRAM_LOGIN_TYPE', 'INSTAGRAM_MEDIA_ALLOWED_HOSTS'
   ],
   openai: [
     'OPENAI_API_KEY',
@@ -105,6 +110,7 @@ export async function credentialStatus(db, baseConfig) {
         (runtime.BITPANEL_USERNAME && runtime.BITPANEL_PASSWORD)
       ),
       bitpanelSession: Boolean(runtime.BITPANEL_STORAGE_STATE),
+      instagram: Boolean(runtime.INSTAGRAM_ACCOUNT_ID && runtime.INSTAGRAM_ACCESS_TOKEN),
       openai: Boolean(runtime.OPENAI_API_KEY && runtime.OPENAI_MODEL)
     }
   };

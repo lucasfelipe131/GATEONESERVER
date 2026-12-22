@@ -7,6 +7,7 @@
     <title>Gate One Pro — Central de Controle</title>
     <link rel="icon" type="image/png" href="/assets/gate-one-mark.png" />
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/automation.css" />
     <link rel="stylesheet" href="/command-center.css" />
   </head>
   <body>
@@ -55,6 +56,8 @@
           <button class="nav-item" data-page="renewals"><span>↻</span> Renovações</button>
           <button class="nav-item" data-page="leads"><span>⌁</span> Captação</button>
           <button class="nav-item" data-page="campaigns" hidden><span>◈</span> Campanhas</button>
+          <button class="nav-item" data-page="agents" hidden><span>◎</span> Agentes</button>
+          <button class="nav-item" data-page="instagram" hidden><span>▣</span> Instagram</button>
           <button class="nav-item" data-page="assistant"><span>✦</span> Assistente IA</button>
           <button class="nav-item" data-page="settings"><span>⚙</span> Configurações</button>
         </nav>
@@ -279,6 +282,30 @@
           </article>
         </section>
 
+        <section class="page" data-page-panel="agents" aria-label="Agentes e resultados">
+          <div class="section-actions"><div><span class="eyebrow">ATENDIMENTO QUE ACOMPANHA O CLIENTE</span><h2>Agentes e resultados</h2><p class="muted">Captação, suporte, renovação e conteúdo em um só lugar.</p></div><button id="agentsRefresh" class="btn btn-secondary" type="button">Atualizar</button></div>
+          <p id="agentsStatus" class="campaign-notice" role="status">Consultando os agentes…</p><p id="agentsError" class="form-error" role="alert"></p>
+          <div id="agentsMetrics" class="agent-metrics"></div><div id="agentsCards" class="agent-grid"></div>
+          <article class="panel"><div class="panel-head"><div><span class="eyebrow">FUNIL DE CAPTAÇÃO</span><h3>Interessados e acompanhamento</h3></div></div><p class="hint">O assistente se identifica como virtual, faz uma pergunta por vez e respeita pedidos de atendimento humano e de saída.</p><div id="agentLeads" aria-live="polite"></div></article>
+        </section>
+        <section class="page" data-page-panel="instagram" aria-label="Calendário do Instagram">
+          <div class="section-actions"><div><span class="eyebrow">PRESENÇA DO GATE</span><h2>Calendário do Instagram</h2><p class="muted">Prepare o conteúdo, confira a prévia e aprove o horário. O sistema publica quando chegar a hora.</p></div><button id="instagramRefresh" class="btn btn-secondary" type="button">Atualizar calendário</button></div>
+          <p id="instagramStatus" class="campaign-notice" role="status">Consultando o calendário…</p><p id="instagramError" class="form-error" role="alert"></p>
+          <div class="campaign-grid">
+            <article class="panel" data-social-manage><h3>Prepare uma publicação</h3>
+              <div class="social-ai-box"><label>Tema para a IA<input id="instagramTopic" maxlength="400" placeholder="Ex.: atendimento próximo e facilidade para renovar" /></label><label>Oferta do catálogo<select id="instagramPlan"><option value="">Sem oferta de preço</option><option value="monthly">Plano mensal</option><option value="quarterly">Plano trimestral</option><option value="semiannual">Plano semestral</option><option value="annual">Plano anual</option></select></label><button id="instagramSuggest" type="button" class="btn btn-secondary">Sugerir legenda com IA</button><p id="instagramAiNotice" class="hint" role="status">A IA sugere o texto. Você confere a imagem, os fatos e a oferta antes de aprovar.</p></div>
+              <form id="instagramForm" class="settings-form"><label>Nome no calendário<input id="instagramName" maxlength="120" required /></label>
+                <label>Endereço público da imagem JPEG<input id="instagramImage" type="url" maxlength="2048" placeholder="https://seu-dominio.com/imagens/post.jpg" required /></label><p class="hint">Use uma imagem definitiva em domínio autorizado nas Configurações. O arquivo deve atender aos requisitos da Meta; trocar a imagem nesse mesmo endereço muda o que será publicado.</p>
+                <label>Legenda<textarea id="instagramCaption" rows="6" maxlength="2200" required></textarea></label><label>Descrição acessível da imagem<textarea id="instagramAlt" rows="2" maxlength="1000"></textarea></label>
+                <label class="check-row"><input id="instagramAiImage" type="checkbox" /> A imagem foi gerada por IA</label><button class="btn btn-primary" type="submit">Salvar rascunho</button><p class="hint">O rascunho não publica nada.</p>
+              </form>
+            </article>
+            <article class="panel"><h3>Confira antes de aprovar</h3><div id="instagramPreview" aria-live="polite"><p class="muted">Gere a prévia de um rascunho salvo para conferir a conta, a imagem e a legenda.</p></div>
+              <form id="instagramApprovalForm" class="settings-form" hidden><label>Data e horário<input id="instagramSchedule" type="datetime-local" /></label><p class="hint">Horário deste dispositivo. Deixe vazio para publicar após a aprovação. Cada imagem aprovada gera uma publicação; Reels e carrosséis não fazem parte deste fluxo.</p><label class="check-row"><input id="instagramApproved" type="checkbox" required /> Revisei a conta, a imagem e o texto e autorizo esta publicação.</label><button id="instagramApprove" class="btn btn-primary" type="submit" disabled>Aprovar publicação</button></form>
+            </article>
+          </div>
+          <article class="panel"><h3>Rascunhos e publicações agendadas</h3><div id="instagramList" aria-live="polite"></div></article>
+        </section>
         <section class="page" data-page-panel="assistant">
           <div class="assistant-layout">
             <article class="panel assistant-info">
@@ -418,10 +445,21 @@
                 <p class="hint">O atendimento principal continua no WhatsApp conectado por QR. Configure a Cloud API apenas se quiser usar também o canal oficial da Meta.</p>
                 <label>Access Token<input name="WHATSAPP_ACCESS_TOKEN" type="password" autocomplete="off" placeholder="Deixe vazio para manter o atual" /></label>
                 <label>ID do número de telefone<input name="WHATSAPP_PHONE_NUMBER_ID" /></label>
+                <label>ID da conta WhatsApp Business<input name="WHATSAPP_BUSINESS_ACCOUNT_ID" /></label>
                 <label>Token de verificação<input name="WHATSAPP_VERIFY_TOKEN" type="password" autocomplete="off" /></label>
                 <label>Segredo do aplicativo Meta<input name="META_APP_SECRET" type="password" autocomplete="off" /></label>
                 <label>Versão Graph API<input name="WHATSAPP_GRAPH_VERSION" value="v23.0" /></label>
                 <div class="integration-actions"><button class="btn btn-secondary test-integration" type="button">Testar conexão</button><button class="btn btn-primary" type="submit">Salvar WhatsApp</button></div>
+              </form>
+            </article>
+            <article class="panel integration-config">
+              <div class="panel-head"><div><span class="eyebrow">CONTEÚDO E RELACIONAMENTO</span><h3>Instagram profissional</h3></div></div>
+              <form class="settings-form integration-form" data-provider="instagram">
+                <p class="hint">Use a conta profissional do GATE e um token com acesso ao perfil e à publicação. Testar a conexão não publica conteúdo.</p>
+                <label>ID da conta profissional<input name="INSTAGRAM_ACCOUNT_ID" inputmode="numeric" /></label><label>Token de acesso<input name="INSTAGRAM_ACCESS_TOKEN" type="password" autocomplete="off" placeholder="Deixe vazio para manter o atual" /></label>
+                <label>Conexão usada<select name="INSTAGRAM_LOGIN_TYPE"><option value="instagram">Instagram Login</option><option value="facebook">Facebook Login</option></select></label><label>Versão da API<input name="INSTAGRAM_GRAPH_VERSION" value="v27.0" /></label>
+                <label>Domínios públicos das imagens<input name="INSTAGRAM_MEDIA_ALLOWED_HOSTS" placeholder="imagens.seu-dominio.com, www.seu-dominio.com" /></label><p class="hint">Autorize somente os domínios em que você mantém as imagens finais. A liberação de publicação automática é feita após conferir a conexão e o calendário.</p>
+                <div class="integration-actions"><button class="btn btn-secondary test-integration" type="button">Testar conexão</button><button class="btn btn-primary" type="submit">Salvar Instagram</button></div>
               </form>
             </article>
             <article class="panel integration-config">

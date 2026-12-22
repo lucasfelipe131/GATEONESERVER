@@ -179,6 +179,8 @@ export function parseWhatsAppWebhook(payload) {
         const interactive = message.interactive;
         result.push({
           id: message.id,
+          phoneNumberId: value.metadata?.phone_number_id || null,
+          businessAccountId: entry.id || null,
           from: message.from,
           name,
           timestamp: message.timestamp,
