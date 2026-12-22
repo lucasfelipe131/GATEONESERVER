@@ -122,9 +122,9 @@ test('growth runtime honors effective pause on Core/QR and preserves withdrawal'
   const pause = value => db.query(`INSERT INTO system_settings(key,value) VALUES('global_pause',$1::jsonb)
     ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, [JSON.stringify(value)]);
   const count = async table => Number((await db.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n);
-  const assertPaused = (turn, input) => {
+  const assertPaused = (turn, input, outcome = 'GLOBAL_PAUSE') => {
     assert.equal(turn.contract, 'GateConversationTurn.v1'); assert.equal(turn.handled, true);
-    assert.equal(turn.outcome, 'GLOBAL_PAUSE'); assert.equal(turn.suppress_reply, true);
+    assert.equal(turn.outcome, outcome); assert.equal(turn.suppress_reply, true);
     assert.equal(turn.response_text, ''); assert.equal(turn.correlation_id, input.correlationId);
     assert.deepEqual(turn.response_facts, {}); assert.deepEqual(turn.tool_calls, []);
     assert.equal(turn.customer_id, null); assert.equal(turn.proposed_action, null);
@@ -172,7 +172,7 @@ test('growth runtime honors effective pause on Core/QR and preserves withdrawal'
       const phone = '5511988861004';
       await db.query("INSERT INTO customers(name,whatsapp_e164,status,consent_contact) VALUES('Synthetic untouched',$1,'active',true)", [phone]);
       const malformed = request(phone, 'SAIR', { identity: { type: 'WHATSAPP', provider: 'whatsapp', value: `number=${phone}` } });
-      assertPaused(await execute(malformed), malformed);
+      await assert.rejects(execute(malformed), { code: 'INVALID_OPT_OUT_REQUEST' });
       const document = request(phone, 'SAIR', { contentType: 'DOCUMENT' });
       assertPaused(await execute(document), document);
       const contact = (await db.query('SELECT consent_contact,opt_out_at FROM customers WHERE whatsapp_e164=$1', [phone])).rows[0];
@@ -205,6 +205,59 @@ test('growth runtime honors effective pause on Core/QR and preserves withdrawal'
         assert.equal(changed, true); assertPaused(result, input);
         assert.equal(await count('charges'), 0); assert.equal(billingCalls, 0);
       } finally { db.query = originalQuery; }
+    });
+    await t.test('unpaused active customer withdrawal is durable, strictly silent and idempotent before any agent tool', async () => {
+      await pause(false);
+      const phone = '5511988861007', older = phone.slice(0,4) + phone.slice(5), customerId = randomUUID();
+      await db.query("INSERT INTO customers(id,name,whatsapp_e164,status,consent_contact) VALUES($1,'Synthetic active withdrawal',$2,'active',true)", [customerId, phone]);
+      await db.query("INSERT INTO customers(name,whatsapp_e164,status,consent_contact) VALUES('Synthetic alias withdrawal',$1,'active',true)", [older]);
+      await db.query(`INSERT INTO subscriptions(customer_id,plan_id,starts_on,expires_on,status)
+        VALUES($1,$2,CURRENT_DATE,CURRENT_DATE+10,'active')`, [customerId, planId]);
+      const before = { decisions: await count('agent_decisions'), customers: await count('customers'),
+        subscriptions: await count('subscriptions'), charges: await count('charges') };
+      const input = request(phone, 'SAIR'), first = await execute(input);
+      assertPaused(first, input, 'GROWTH_OPTED_OUT_SILENT'); assert.equal(first.decision_id, null);
+      const optedOutAt = (await db.query('SELECT opt_out_at FROM customers WHERE id=$1', [customerId])).rows[0].opt_out_at;
+      const contacts = (await db.query('SELECT consent_contact,opt_out_at FROM customers WHERE whatsapp_e164=ANY($1::text[])', [[phone, older]])).rows;
+      assert.equal(contacts.length, 2); assert.ok(contacts.every(row => row.consent_contact === false && row.opt_out_at));
+      assertPaused(await execute(input), input, 'GROWTH_OPTED_OUT_SILENT');
+      assert.equal(+new Date((await db.query('SELECT opt_out_at FROM customers WHERE id=$1', [customerId])).rows[0].opt_out_at), +new Date(optedOutAt));
+      const profile = (await db.query('SELECT stage,step,contact_opt_out FROM growth_lead_profiles WHERE whatsapp_e164=$1', [phone])).rows;
+      assert.deepEqual(profile, [{ stage: 'OPTED_OUT', step: 'COMPLETE', contact_opt_out: true }]);
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM growth_lead_turns t JOIN growth_lead_profiles p ON p.id=t.profile_id WHERE p.whatsapp_e164=$1', [phone])).rows[0].n, 1);
+      assert.equal((await db.query('SELECT status FROM leads WHERE id=(SELECT lead_id FROM growth_lead_profiles WHERE whatsapp_e164=$1)', [phone])).rows[0].status, 'opted_out');
+      assert.equal(await count('agent_decisions'), before.decisions); assert.equal(await count('customers'), before.customers);
+      assert.equal(await count('subscriptions'), before.subscriptions); assert.equal(await count('charges'), before.charges);
+      assert.equal(billingCalls, 0);
+    });
+    await t.test('unpaused missing or malformed identity cannot withdraw another valid contact', async () => {
+      await pause(false);
+      const phone = '5511988861008';
+      await db.query("INSERT INTO customers(name,whatsapp_e164,status,consent_contact) VALUES('Synthetic protected',$1,'active',true)", [phone]);
+      for (const identity of [undefined, { type: 'WHATSAPP', provider: 'whatsapp', value: `number=${phone}` },
+        { type: 'EMAIL', provider: 'core', value: phone }]) {
+        await assert.rejects(execute(request(phone, 'SAIR', { identity })), { code: 'INVALID_OPT_OUT_REQUEST' });
+      }
+      const before = (await db.query('SELECT consent_contact,opt_out_at FROM customers WHERE whatsapp_e164=$1', [phone])).rows[0];
+      assert.equal(before.consent_contact, true); assert.equal(before.opt_out_at, null);
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM growth_lead_profiles WHERE whatsapp_e164=$1', [phone])).rows[0].n, 0);
+      assert.equal(billingCalls, 0);
+      // The shared runtime must not add a new withdrawal path when the feature
+      // is disabled; the existing gateway keeps ownership of that behavior.
+      await execute(request(phone, 'SAIR'), { AI_GROWTH_ENABLED: false });
+      assert.equal((await db.query('SELECT consent_contact FROM customers WHERE whatsapp_e164=$1', [phone])).rows[0].consent_contact, true);
+    });
+    await t.test('missing or malformed turn identifiers cannot partially revoke contact', async () => {
+      await pause(true);
+      const phone = '5511988861009';
+      await db.query("INSERT INTO customers(name,whatsapp_e164,status,consent_contact) VALUES('Synthetic invalid nonce',$1,'active',true)", [phone]);
+      for (const patch of [{ messageId: '' }, { messageId: undefined }, { messageId: 'invalid\nmessage' }, { conversationId: '' }]) {
+        await assert.rejects(execute(request(phone, 'SAIR', patch)), { code: 'INVALID_OPT_OUT_REQUEST' });
+      }
+      const contact = (await db.query('SELECT consent_contact,opt_out_at FROM customers WHERE whatsapp_e164=$1', [phone])).rows[0];
+      assert.equal(contact.consent_contact, true); assert.equal(contact.opt_out_at, null);
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM growth_lead_profiles WHERE whatsapp_e164=$1', [phone])).rows[0].n, 0);
+      assert.equal(billingCalls, 0);
     });
   } finally { await pg.close(); }
 });

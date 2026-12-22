@@ -19,28 +19,31 @@ import { GrowthAgent, qualifyLeadSemantically } from './growth-agent.js';
 import { PgGrowthRepository } from './growth-repository.js';
 import { normalizePhone } from '../security.js';
 
-function pausedTurn(input, turn = {}) {
+function silentTurn(input, outcome, turn = {}) {
   return {
     contract: 'GateConversationTurn.v1', handled: true, duplicate: turn.duplicate === true,
     decision_id: turn.decision_id || null, customer_id: null, context_snapshot_id: null,
     correlation_id: turn.correlation_id || input.correlationId || randomUUID(), intent: 'UNKNOWN', intents: [], confidence: 0,
     proposed_action: null, policy_result: 'DENY', response_status: 'SAFE_FALLBACK',
     response_facts: {}, conversation_state: null, tool_calls: [],
-    response_text: '', suppress_reply: true, outcome: 'GLOBAL_PAUSE'
+    response_text: '', suppress_reply: true, outcome
   };
 }
 
-async function honorPausedOptOut(db, input) {
+async function honorContactOptOut(db, input) {
+  if (!['TEXT','AUDIO'].includes(input.contentType || 'TEXT') || typeof input.text !== 'string') return false;
+  const text = input.text.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!/^(?:SAIR|PARE|PARAR|STOP|CANCELAR MENSAGENS|REMOVER MEU NUMERO|NAO QUERO (?:MAIS )?(?:MENSAGENS|AVISOS)|NAO QUERO RECEBER (?:MENSAGENS|OFERTAS|PROPAGANDAS)|NAO ME MANDE (?:MENSAGENS|OFERTAS))$/.test(text)) return false;
+  const invalid = () => Object.assign(new Error('INVALID_OPT_OUT_REQUEST'), { code: 'INVALID_OPT_OUT_REQUEST', statusCode: 400 });
   const identity = input.identity;
   if (!['WHATSAPP','PHONE'].includes(identity?.type) ||
-      !['core','whatsapp'].includes(identity.provider || 'core') ||
-      !['TEXT','AUDIO'].includes(input.contentType || 'TEXT') ||
-      typeof identity.value !== 'string' || !/^\+?55\d{10,11}$/.test(identity.value.trim())) return;
-  const text = String(input.text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!/^(?:SAIR|PARE|PARAR|STOP|CANCELAR MENSAGENS|REMOVER MEU NUMERO|NAO QUERO (?:MAIS )?(?:MENSAGENS|AVISOS)|NAO QUERO RECEBER (?:MENSAGENS|OFERTAS|PROPAGANDAS)|NAO ME MANDE (?:MENSAGENS|OFERTAS))$/.test(text)) return;
+      !['core','whatsapp'].includes(String(identity.provider || 'core').trim().toLowerCase()) ||
+      typeof identity.value !== 'string' || !/^\+?55\d{10,11}$/.test(identity.value.trim()) ||
+      typeof input.messageId !== 'string' || !/^[\x21-\x7e]{1,300}$/.test(input.messageId) ||
+      typeof input.conversationId !== 'string' || !/^[\x21-\x7e]{1,200}$/.test(input.conversationId)) throw invalid();
   let phone;
-  try { phone = normalizePhone(identity.value); } catch { return; }
+  try { phone = normalizePhone(identity.value); } catch { throw invalid(); }
   const aliases = [phone, phone.slice(2)];
   if (phone.length === 13 && phone[4] === '9') {
     const older = phone.slice(0, 4) + phone.slice(5);
@@ -51,6 +54,7 @@ async function honorPausedOptOut(db, input) {
     WHERE regexp_replace(COALESCE(whatsapp_e164,''),'[^0-9]','','g')=ANY($1::text[])`, [aliases]));
   await new PgGrowthRepository(db).optOut(phone, { source: 'whatsapp_inbound',
     messageId: input.messageId, conversationId: input.conversationId });
+  return true;
 }
 
 export async function resolveConversationIdentity(db, identity) {
@@ -88,11 +92,13 @@ export async function processGateConversation({ db, config, billingAutomation, l
   const runtime = await getRuntimeConfig(db, config);
   const growthEnabled = runtime.AI_GROWTH_ENABLED === true;
   const paused = () => getSetting(db, 'global_pause', runtime.GLOBAL_PAUSE ?? true);
-  if (growthEnabled && await paused()) {
-    // The QR/Core entry point shares the Cloud pause boundary. Withdrawal is
-    // still durable, including legacy phone aliases, while every reply is silent.
-    await honorPausedOptOut(db, input);
-    return pausedTurn(input);
+  if (growthEnabled) {
+    const initiallyPaused = await paused();
+    // Withdrawal precedes qualification, customer tools and active handoffs for
+    // every valid contact, including existing customers reached through QR.
+    const withdrew = await honorContactOptOut(db, input);
+    if (initiallyPaused) return silentTurn(input, 'GLOBAL_PAUSE');
+    if (withdrew) return silentTurn(input, await paused() ? 'GLOBAL_PAUSE' : 'GROWTH_OPTED_OUT_SILENT');
   }
   const repository = new PgConversationAgentRepository(db);
   const supportOperations = localSupportEnabled()
@@ -185,8 +191,7 @@ export async function processGateConversation({ db, config, billingAutomation, l
   // A tool or optional model call may outlive the initial pause check. Existing
   // financial executors keep their own submit checks; no late reply escapes.
   if (growthEnabled && await paused()) {
-    await honorPausedOptOut(db, input);
-    return pausedTurn(input, result);
+    return silentTurn(input, 'GLOBAL_PAUSE', result);
   }
   return result;
 }
