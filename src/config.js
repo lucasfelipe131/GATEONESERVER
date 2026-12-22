@@ -56,8 +56,9 @@ const schema = z.object({
   // This is intentionally independent from Meta Cloud API credentials.
   GATE_ONE_BOT_SECRET: z.string().min(24).optional(),
   // Delivery configuration for the separately deployed WhatsApp QR service.
-  // The service owns the WhatsApp session; Gate One only sends it safe notices.
+  // The QR service owns the session; administrative connection uses a separate server-only token.
   GATE_ONE_WHATSAPP_QR_URL: optionalUrl,
+  GATE_ONE_WHATSAPP_ADMIN_TOKEN: z.string().min(24).max(8192).optional(),
   GATE_ONE_WHATSAPP_NOTIFY_SECRET: z.string().min(24).optional(),
   GATE_ONE_OWNER_WHATSAPP: z.string().optional(),
   TELEGRAM_CONTENT_URL: z.string().url().default('https://bit.ly/telebit2'),

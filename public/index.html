@@ -439,6 +439,16 @@
                 <div class="integration-actions"><button class="btn btn-secondary test-integration" type="button">Testar conexão</button><button class="btn btn-secondary activate-mercadopago" type="button">Ativar Checkout real</button><button class="btn btn-primary" type="submit">Salvar Mercado Pago</button></div>
               </form>
             </article>
+            <article id="whatsappConnectionCard" class="panel whatsapp-connection" hidden>
+              <div class="panel-head"><div><span class="eyebrow">ATENDIMENTO PRINCIPAL</span><h3>Conectar WhatsApp por QR Code</h3></div></div>
+              <div class="settings-form">
+                <span id="whatsappConnectionStatus" class="status-tag" role="status">Verificando conexão</span>
+                <p id="whatsappConnectionMessage" class="hint" aria-live="polite">Clique em Atualizar para conferir a conexão.</p>
+                <img id="whatsappConnectionQr" class="whatsapp-connection-qr" alt="QR Code para conectar seu WhatsApp ao GATE" width="360" height="360" hidden />
+                <p class="hint">No celular, abra o WhatsApp → Dispositivos conectados → Conectar um dispositivo e escaneie o QR Code desta tela.</p>
+                <div class="integration-actions"><button id="whatsappConnectionConnect" class="btn btn-primary" type="button" disabled>Gerar QR Code</button><button id="whatsappConnectionRefresh" class="btn btn-secondary" type="button" disabled>Atualizar</button></div>
+              </div>
+            </article>
             <article class="panel integration-config">
               <div class="panel-head"><div><span class="eyebrow">CANAL OPCIONAL</span><h3>WhatsApp Cloud API</h3></div></div>
               <form class="settings-form integration-form" data-provider="whatsapp">
@@ -457,7 +467,7 @@
               <form class="settings-form integration-form" data-provider="instagram">
                 <p class="hint">Use a conta profissional do GATE e um token com acesso ao perfil e à publicação. Testar a conexão não publica conteúdo.</p>
                 <label>ID da conta profissional<input name="INSTAGRAM_ACCOUNT_ID" inputmode="numeric" /></label><label>Token de acesso<input name="INSTAGRAM_ACCESS_TOKEN" type="password" autocomplete="off" placeholder="Deixe vazio para manter o atual" /></label>
-                <label>Conexão usada<select name="INSTAGRAM_LOGIN_TYPE"><option value="instagram">Instagram Login</option><option value="facebook">Facebook Login</option></select></label><label>Versão da API<input name="INSTAGRAM_GRAPH_VERSION" value="v27.0" /></label>
+                <label>Conexão usada<select name="INSTAGRAM_LOGIN_TYPE"><option value="instagram">Instagram Login</option><option value="facebook">Meta Unified Login / Facebook Login</option></select></label><label>Versão da API<input name="INSTAGRAM_GRAPH_VERSION" value="v27.0" /></label>
                 <label>Domínios públicos das imagens<input name="INSTAGRAM_MEDIA_ALLOWED_HOSTS" placeholder="imagens.seu-dominio.com, www.seu-dominio.com" /></label><p class="hint">Autorize somente os domínios em que você mantém as imagens finais. A liberação de publicação automática é feita após conferir a conexão e o calendário.</p>
                 <div class="integration-actions"><button class="btn btn-secondary test-integration" type="button">Testar conexão</button><button class="btn btn-primary" type="submit">Salvar Instagram</button></div>
               </form>

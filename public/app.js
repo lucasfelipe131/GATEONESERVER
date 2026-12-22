@@ -3,6 +3,7 @@ import { createNavigation } from './navigation.js';
 import { createCampaigns } from './campaigns.js';
 import { createAutomation } from './automation.js';
 import { createInstagram } from './instagram.js';
+import { createWhatsAppConnection } from './whatsapp-connection.js';
 
 const state = {
   user: null,
@@ -70,6 +71,7 @@ function toast(message, type = '') {
 }
 
 function showLogin() {
+  whatsappConnection.leave();
   $('#loginShell').classList.remove('hidden');
   $('#appShell').classList.add('hidden');
 }
@@ -82,6 +84,7 @@ function showApp() {
   campaigns.updateAccess();
   automation.updateAccess();
   instagram.updateAccess();
+  whatsappConnection.updateAccess();
 }
 
 const titles = {
@@ -113,11 +116,13 @@ const campaigns = createCampaigns({
 
 const automation = createAutomation({api,toast,canRead:()=>hasCampaignCapability('automation.read'),canManage:()=>hasCampaignCapability('automation.manage')});
 const instagram = createInstagram({api,toast,canRead:()=>hasCampaignCapability('social.read'),canManage:()=>hasCampaignCapability('social.manage')});
+const whatsappConnection = createWhatsAppConnection({api,canManage:()=>state.user?.role==='admin' && hasCampaignCapability('integration.manage')});
 
 async function navigate(page) {
   if (page === 'agents' && !hasCampaignCapability('automation.read')) return;
   if (page === 'instagram' && !hasCampaignCapability('social.read')) return;
   if (page === 'campaigns' && !hasCampaignCapability('campaign.read')) return;
+  if (page !== 'settings') whatsappConnection.leave();
   $$('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.page === page));
   $$('.page').forEach((panel) => panel.classList.toggle('active', panel.dataset.pagePanel === page));
   $('#pageEyebrow').textContent = titles[page][0];
@@ -747,6 +752,7 @@ async function loadSettings() {
     : 'Nenhuma sessão autenticada importada. Gere o arquivo no computador onde você acessa o BitPanel.';
   renderAutomationReadiness('#automationReadinessSettings', result);
   updateSafety(settings.global_pause);
+  if ($('[data-page-panel="settings"]').classList.contains('active') && !$('#appShell').classList.contains('hidden')) await whatsappConnection.load();
 }
 
 $('#loginForm').addEventListener('submit', async (event) => {

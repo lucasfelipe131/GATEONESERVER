@@ -73,6 +73,7 @@ import { SocialContentAgent } from './services/social-content-agent.js';
 import { automationOverview } from './services/automation-overview.js';
 import { registerAutomationRoutes } from './automation-routes.js';
 import { registerInstagramRoutes } from './instagram-routes.js';
+import { registerWhatsAppConnectionRoutes } from './whatsapp-connection-routes.js';
 import { registerPublicCatalogRoutes, assertPublicLeadIsNew, assertReviewedPublicPlan } from './public-catalog-routes.js';
 import { PgCommandCenter, registerCommandCenter } from './services/command-center.js';
 import { PgConversationAgentRepository } from './services/conversation-operations.js';
@@ -139,6 +140,7 @@ const app = Fastify({
       '*.token',
       '*.portalUrl',
       '*.OPENAI_API_KEY',
+      '*.GATE_ONE_WHATSAPP_ADMIN_TOKEN',
       '*.pix_copy_paste'
     ]
   },
@@ -317,6 +319,10 @@ registerInstagramRoutes(app, {
     method,async(...args)=>(await instagramRuntime())[method](...args)
   ])),
   contentAgent:{suggest:async input=>new SocialContentAgent({db,config:await getRuntimeConfig(db,config)}).suggest(input)}
+});
+
+registerWhatsAppConnectionRoutes(app, {
+  protect, getConfig: () => getRuntimeConfig(db, config)
 });
 
 // Phase 06 has no activation path in production or mutable staging.
