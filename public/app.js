@@ -386,19 +386,19 @@ function automationReadiness(settingsResult) {
         : 'Teste a conexão e ative o modo real.'
     },
     {
-      ready: settings.renewal_requires_approval === false,
-      label: 'Renovação após pagamento',
-      note: settings.renewal_requires_approval === false
-        ? 'Pagamento aprovado entra automaticamente na fila do BitPanel.'
-        : 'Cada renovação ainda precisa de aprovação manual.'
+      ready: settings.renewal_requires_approval === true,
+      label: 'Proteção das renovações',
+      note: settings.renewal_requires_approval === true
+        ? 'Exceções automáticas dependem da política validada. Confira a página Agentes.'
+        : 'Confira os controles de revisão e a política na página Agentes.'
     },
     {
       ready: Boolean(integrations.whatsapp),
-      label: 'WhatsApp operacional',
+      label: 'WhatsApp configurado',
       note: integrations.whatsappQr
-        ? 'Atendimento conectado por QR, com áudio, imagens e PDF.'
+        ? 'Configuração por QR cadastrada. Confirme a sessão do WhatsApp.'
         : integrations.whatsappCloud
-          ? 'Canal oficial da Meta configurado.'
+          ? 'Configuração da Cloud API cadastrada. Confirme a conexão na Meta.'
           : 'Conecte o serviço do WhatsApp para mensagens e confirmações.'
     }
   ];
