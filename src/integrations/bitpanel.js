@@ -121,17 +121,31 @@ async function findListSearchField(page) {
   return hydrated;
 }
 
-async function waitForBitPanelListData(page, baseUrl, { afterSearch = false } = {}) {
+function assertSupportedBitPanelLayout(page, baseUrl) {
+  const current = new URL(page.url());
+  if (current.origin !== baseUrl) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
+  // The current /lines layout has no verified ID/owner mapping in this adapter.
+  // Recognizing its route is a diagnostic, never proof of identity or access.
+  if (current.pathname === '/lines') throw readFailure('BITPANEL_LAYOUT_UNSUPPORTED');
+}
+
+async function waitForBitPanelListData(page, baseUrl, { afterSearch = false, waitForNetworkIdle = true } = {}) {
   const assertList = () => {
+    assertSupportedBitPanelLayout(page, baseUrl);
     const current = new URL(page.url());
     if (current.origin !== baseUrl) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
     if (current.pathname.includes('/login')) throw readFailure('BITPANEL_READ_REAUTH_REQUIRED');
     if (page.url() !== `${baseUrl}/list`) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
   };
   if (afterSearch) await page.waitForTimeout(700);
+  assertList();
   // The search asynchronously replaces the table; a visible empty tbody is not data readiness.
-  try { await page.waitForLoadState('networkidle', { timeout: 20_000 }); }
-  catch { assertList(); throw readFailure('BITPANEL_READ_TIMEOUT'); }
+  // Connection diagnostics only inspect headers and do not require every background
+  // request to settle. Searches and financial readers retain their existing wait.
+  if (waitForNetworkIdle) {
+    try { await page.waitForLoadState('networkidle', { timeout: 20_000 }); }
+    catch { assertList(); throw readFailure('BITPANEL_READ_TIMEOUT'); }
+  }
   assertList();
   const headers = page.locator('table thead th');
   try { await headers.first().waitFor({ state: 'visible', timeout: 5_000 }); }
@@ -169,6 +183,7 @@ export async function openBitPanelSession(page, config, { storedSession = Boolea
     if (new URL(loginUrl).origin !== baseUrl) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
     const listUrl = `${baseUrl}/list`;
     await page.goto(listUrl, { waitUntil: 'domcontentloaded' });
+    assertSupportedBitPanelLayout(page, baseUrl);
     const loginRequired = async () => {
       if (new URL(page.url()).origin !== baseUrl) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
       if (new URL(page.url()).pathname.includes('/login')) return true;
@@ -182,6 +197,7 @@ export async function openBitPanelSession(page, config, { storedSession = Boolea
       let tableReady = false;
       try { await page.locator('table tbody').waitFor({ state: 'visible' }); tableReady = true; }
       catch { /* A delayed authentication redirect is checked below. */ }
+      assertSupportedBitPanelLayout(page, baseUrl);
       if (!await loginRequired()) {
         if (!tableReady || page.url() !== listUrl) throw readFailure('BITPANEL_READ_UNAVAILABLE');
         return;
@@ -190,6 +206,7 @@ export async function openBitPanelSession(page, config, { storedSession = Boolea
     // Only an actual login redirect/form allows falling back to configured credentials.
   }
   await page.goto(loginUrl, { waitUntil: 'domcontentloaded' });
+  assertSupportedBitPanelLayout(page, readBaseUrl(config));
 
   const username = await firstVisible(page, BITPANEL_LOGIN_SELECTORS.username);
   const password = await firstVisible(page, BITPANEL_LOGIN_SELECTORS.password);
@@ -213,6 +230,7 @@ export async function openBitPanelSession(page, config, { storedSession = Boolea
   await page
     .waitForURL((url) => !url.pathname.includes('/login'), { timeout: 25_000 })
     .catch(() => null);
+  assertSupportedBitPanelLayout(page, readBaseUrl(config));
 
   const loginStillVisible =
     new URL(page.url()).pathname.includes('/login') ||
@@ -515,7 +533,7 @@ async function runWithBrowser(config, task) {
 }
 
 const readFailure = code => Object.assign(new Error(code), { code });
-const readCodes = new Set(['BITPANEL_READ_LINK_UNVERIFIED','BITPANEL_READ_REAUTH_REQUIRED','BITPANEL_READ_UNAVAILABLE','BITPANEL_READ_TIMEOUT']);
+const readCodes = new Set(['BITPANEL_READ_LINK_UNVERIFIED','BITPANEL_READ_REAUTH_REQUIRED','BITPANEL_READ_UNAVAILABLE','BITPANEL_READ_TIMEOUT','BITPANEL_LAYOUT_UNSUPPORTED']);
 
 function readBaseUrl(config) {
   try {
@@ -704,7 +722,7 @@ export async function testBitPanelConnection(config, { withSession = runWithBrow
   return withSession(config, async (page) => {
     const baseUrl = readBaseUrl(config);
     await page.goto(`${baseUrl}/list`, { waitUntil: 'domcontentloaded' });
-    await waitForBitPanelListData(page, baseUrl);
+    await waitForBitPanelListData(page, baseUrl, { waitForNetworkIdle: false });
     return { ok: true, message: 'Login confirmado e lista de clientes encontrada.' };
   });
 }

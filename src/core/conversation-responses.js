@@ -81,7 +81,7 @@ export function mergeResponseFacts(base, extra = {}) {
     'expiration', 'payment_status', 'renewal_status', 'checkout_url',
     'amount_cents', 'currency', 'support_case_id', 'handoff_id',
     'context_status', 'plans', 'payment_methods', 'operation_state', 'error_code', 'exception_id', 'case_status', 'diagnosis', 'action_performed', 'verification_result', 'simulated', 'conversation_state', 'support_session', 'support_reply',
-    'growth_lead_id','growth_stage','growth_step','growth_reply'
+    'growth_lead_id','growth_stage','growth_step','growth_reply','sale_reply','sale_outcome','sale'
   ]);
   return Object.freeze(Object.fromEntries(
     Object.entries({ ...base, ...extra }).filter(([key]) => allowedKeys.has(key))
@@ -146,6 +146,7 @@ export function renderConversationResponse({ intent, facts = {}, outcome = null 
     return 'Não consegui registrar o encaminhamento agora. Tente novamente em instantes; não vou afirmar que a equipe recebeu antes da confirmação.';
   }
   if (facts.error_code) return safeResponseForFacts(facts);
+  if (Object.hasOwn(facts,'sale_reply')) return facts.sale_reply;
   if (Object.hasOwn(facts,'growth_reply')) return facts.growth_reply;
 
   switch (intent) {
@@ -253,7 +254,7 @@ function normalizedText(value) {
 }
 
 export function avoidRepeatedResponse(text, recentMessages = [], facts = {}) {
-  if (facts.support_reply || Object.hasOwn(facts,'growth_reply') || facts.error_code) return { text, repeated: false };
+  if (facts.support_reply || Object.hasOwn(facts,'growth_reply') || Object.hasOwn(facts,'sale_reply') || facts.error_code) return { text, repeated: false };
   const normalized = normalizedText(text);
   const recentOutbound = recentMessages
     .filter((message) => String(message.direction).toUpperCase() === 'OUTBOUND')

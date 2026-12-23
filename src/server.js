@@ -188,6 +188,9 @@ function parse(schema, value) {
 }
 
 function safeBitPanelSyncError(error) {
+  if (error?.code === 'BITPANEL_LAYOUT_UNSUPPORTED') {
+    return 'O BitPanel abriu um layout diferente do integrado ao GATE. É necessário validar o novo mapeamento de clientes e renovações antes de ativar a automação.';
+  }
   const message = String(error?.message || '');
   const knownMessages = [
     'Credenciais ou sessão autenticada do BitPanel não configuradas.',
