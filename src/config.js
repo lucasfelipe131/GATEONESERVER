@@ -90,6 +90,12 @@ const schema = z.object({
     .default('Full HD + H265 + HD + SD + VOD + Adulto'),
   BITPANEL_DEFAULT_CONNECTIONS: z.coerce.number().int().min(1).max(10).default(1),
   BITPANEL_HEADLESS: bool(true),
+  BITPANEL_WATCH_ENABLED: bool(false),
+  BITPANEL_WATCH_ADMIN_REPORT_ID: z.string().uuid().optional(),
+  BITPANEL_WATCH_ADMIN_PROTOCOL: z.string().regex(/^\d{1,30}$/).optional(),
+  BITPANEL_WATCH_SELLER_REQUEST_ID: z.string().uuid().optional(),
+  BITPANEL_WATCH_SELLER_PROTOCOL: z.string().regex(/^\d{1,30}$/).optional(),
+  BITPANEL_WATCH_SELLER_NAME: z.string().min(1).max(120).regex(/^[^\r\n\x00<>]+$/).optional(),
   ARTIFACTS_DIR: z.string().default('/app/artifacts')
 });
 
