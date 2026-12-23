@@ -106,6 +106,7 @@ test('configuration and unsupported login modes are rejected before making any p
 
 test('denied introspection, rate limits, redirects and timeouts never imply that the user token is invalid', async () => {
   const cases = [
+    [provider(null, { response: json({ error: { code: 190, message: TOKEN } }, { status: 400 }) }), 'PROVIDER_DENIED'],
     [provider(null, { response: json({ error: { message: TOKEN } }, { status: 403 }) }), 'PROVIDER_DENIED'],
     [provider(null, { response: json({ error: { message: TOKEN } }, { status: 401 }) }), 'PROVIDER_DENIED'],
     [provider(null, { response: json({ error: { message: TOKEN } }, { status: 429 }) }), 'PROVIDER_RATE_LIMITED'],
@@ -148,10 +149,64 @@ test('every inspection reads the current credential rather than reusing metadata
 test('rejected response streams are cancelled instead of buffering a private provider body', async () => {
   for (const options of [{ status: 403 }, { headers: { 'content-length': '70000' } }]) {
     let cancelled = false;
-    const response = new Response(new ReadableStream({ cancel() { cancelled = true; } }), options);
+    const response = new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array(70000)); },
+      cancel() { cancelled = true; }
+    }), options);
     const p = provider(null, { response });
     const result = await inspectInstagramTokenStatus({ config, fetchImpl: p.fetchImpl, now });
     assert.equal(result.availability, 'unavailable'); assert.equal(cancelled, true);
+  }
+});
+
+test('a stored Meta app secret authenticates only introspection and never enters URLs or safe metadata', async () => {
+  const secret = '0123456789abcdef0123456789abcdef';
+  const p = provider(metadata({ ignored_secret: secret }));
+  const result = await inspectInstagramTokenStatus({ config: { ...config, META_APP_SECRET: secret }, fetchImpl: p.fetchImpl, now });
+  assert.equal(result.availability, 'verified'); assert.equal(result.appId, APP);
+  assert.equal(new URL(p.calls[0].url).searchParams.get('input_token'), TOKEN);
+  assert.equal(p.calls[0].init.headers.Authorization, `Bearer ${APP}|${secret}`);
+  assert.equal(p.calls[1].init.headers.Authorization, `Bearer ${TOKEN}`);
+  assert.equal(p.calls.length, 2);
+  assert.equal(p.calls[0].init.signal, p.calls[1].init.signal);
+  assert.ok(p.calls.every(call => !call.url.includes(secret) && !call.url.includes(encodeURIComponent(secret))));
+  assert.ok(!JSON.stringify(result).includes(secret));
+  const mismatch = provider(metadata({ app_id: '999999999' }));
+  const wrongApp = await inspectInstagramTokenStatus({ config: { ...config, META_APP_SECRET: secret }, fetchImpl: mismatch.fetchImpl, now });
+  assert.equal(wrongApp.reason, 'APP_MISMATCH'); assert.equal(wrongApp.isValid, null);
+});
+
+test('unusable or absent app secrets preserve stored-token behavior without manufacturing a credential', async () => {
+  for (const secret of [undefined, '', 'not-a-meta-app-secret', 'a'.repeat(32) + '\r\n', 'a'.repeat(31) + '|']) {
+    const p = provider();
+    const result = await inspectInstagramTokenStatus({ config: { ...config, META_APP_SECRET: secret }, fetchImpl: p.fetchImpl, now });
+    assert.equal(result.availability, 'verified'); assert.equal(result.reason, 'VALID');
+    assert.equal(p.calls[0].init.headers.Authorization, `Bearer ${TOKEN}`);
+    assert.ok(!Object.hasOwn(result, 'authMode'));
+  }
+});
+
+test('invalid app credentials and bounded non-2xx errors disclose neither the app secret nor a false token expiry', async () => {
+  const secret = 'abcdefabcdefabcdefabcdefabcdefab';
+  const cases = [
+    [400, { error: { code: 190, message: `${TOKEN} ${secret}` } }, 'PROVIDER_DENIED'],
+    [400, { error: { code: 4, message: secret } }, 'PROVIDER_RATE_LIMITED'],
+    [401, { error: { code: 190, message: secret } }, 'PROVIDER_DENIED'],
+    [403, { error: { code: 10, message: secret } }, 'PROVIDER_DENIED'],
+    [422, { error: { code: 190, message: secret } }, 'PROVIDER_DENIED'],
+    [422, { error: { code: '190', message: secret } }, 'PROVIDER_UNAVAILABLE'],
+    [422, { error: { code: 4, message: secret } }, 'PROVIDER_RATE_LIMITED'],
+    [500, { error: { code: 190, message: secret } }, 'PROVIDER_UNAVAILABLE']
+  ];
+  for (const [status, body, reason] of cases) {
+    const p = provider(null, { response: json(body, { status }) });
+    const result = await inspectInstagramTokenStatus({ config: { ...config, META_APP_SECRET: secret }, fetchImpl: p.fetchImpl, now });
+    assert.equal(result.reason, reason); assert.equal(result.availability, 'unavailable');
+    assert.equal(result.isValid, null); assert.equal(result.expiryKind, 'unknown');
+    assert.equal(result.expiresAt, null); assert.equal(result.dataAccessExpiresAt, null);
+    assert.equal(p.calls.length, 1); assert.equal(p.calls[0].init.headers.Authorization, `Bearer ${APP}|${secret}`);
+    assert.ok(!p.calls[0].url.includes(secret)); assert.ok(!JSON.stringify(result).includes(secret));
+    assert.ok(!JSON.stringify(result).includes(TOKEN));
   }
 });
 

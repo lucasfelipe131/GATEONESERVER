@@ -47,8 +47,12 @@ async function readBoundedJson(response, signal) {
   }
 }
 
-const denied = response => [401, 403].includes(response.status) ? 'PROVIDER_DENIED'
-  : response.status === 429 ? 'PROVIDER_RATE_LIMITED' : 'PROVIDER_UNAVAILABLE';
+function providerFailure(status, code) {
+  if (status >= 500) return 'PROVIDER_UNAVAILABLE';
+  if (status === 429 || [4, 17, 32, 613].includes(code)) return 'PROVIDER_RATE_LIMITED';
+  if ([400, 401, 403].includes(status)) return 'PROVIDER_DENIED';
+  return [10, 190, 200].includes(code) ? 'PROVIDER_DENIED' : 'PROVIDER_UNAVAILABLE';
+}
 
 async function getMeta(url, token, signal, fetchImpl) {
   let response;
@@ -56,16 +60,19 @@ async function getMeta(url, token, signal, fetchImpl) {
     response = await abortable(fetchImpl(url.toString(), { method: 'GET', redirect: 'error', signal,
       headers: { Authorization: `Bearer ${token}` } }), signal);
   } catch { return { failure: 'PROVIDER_UNAVAILABLE' }; }
-  if (!response?.ok) { discard(response || {}); return { failure: denied(response || {}) }; }
+  if (!response || !Number.isInteger(response.status)) { discard(response || {}); return { failure: 'PROVIDER_UNAVAILABLE' }; }
   let body;
   try { body = await readBoundedJson(response, signal); }
-  catch { return { failure: signal.aborted ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_RESPONSE_INVALID' }; }
-  if (!object(body)) return { failure: 'PROVIDER_RESPONSE_INVALID' };
-  if (body.error) {
-    const code = body.error?.code;
-    return { failure: [10, 190, 200].includes(code) ? 'PROVIDER_DENIED'
-      : [4, 17, 32, 613].includes(code) ? 'PROVIDER_RATE_LIMITED' : 'PROVIDER_UNAVAILABLE' };
+  catch {
+    return { failure: !response.ok ? providerFailure(response.status)
+      : signal.aborted ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_RESPONSE_INVALID' };
   }
+  // An error response may contain private details. Only its integer code is
+  // classified; its message, type, URL and other fields never leave this call.
+  const errorCode = object(body?.error) && Number.isInteger(body.error.code) ? body.error.code : undefined;
+  if (!response.ok) return { failure: providerFailure(response.status, errorCode) };
+  if (!object(body)) return { failure: 'PROVIDER_RESPONSE_INVALID' };
+  if (body.error) return { failure: providerFailure(response.status, errorCode) };
   return { body };
 }
 
@@ -96,7 +103,12 @@ export async function inspectInstagramTokenStatus({ config, fetchImpl = globalTh
   // Meta requires input_token in this request. Keep this URL only in server
   // memory; callers receive only the whitelist below, never a fetch error.
   url.searchParams.set('input_token', token);
-  const metadata = await getMeta(url, token, signal, fetchImpl);
+  const secret = config.META_APP_SECRET;
+  const appAuthentication = typeof secret === 'string' && /^[a-f0-9]{32}$/i.test(secret) ? `${appId}|${secret}` : token;
+  // Reuse an existing standard Meta app secret only for introspection. The
+  // Instagram token still authenticates the account read, and no secret is
+  // created, saved, refreshed, placed in a URL, or returned by this operation.
+  const metadata = await getMeta(url, appAuthentication, signal, fetchImpl);
   if (metadata.failure) return unavailable(metadata.failure);
   const data = metadata.body.data;
   if (!object(data) || typeof data.is_valid !== 'boolean' || !numericId(data.app_id)) return unavailable('PROVIDER_RESPONSE_INVALID');

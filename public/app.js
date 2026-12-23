@@ -768,9 +768,9 @@ function renderInstagramTokenStatus(result) {
     APP_ID_REQUIRED: 'Configure o app Meta da integração no GATE para conferir a validade.',
     LOGIN_TYPE_UNSUPPORTED: 'A conferência de validade não está disponível para esta modalidade de conexão.',
     CONFIG_INVALID: 'Revise a configuração da integração do Instagram para conferir a validade.',
-    PROVIDER_DENIED: 'A Meta não permitiu a conferência da validade. Revise o acesso da integração.',
+    PROVIDER_DENIED: 'A Meta recusou a consulta de validade com as credenciais disponíveis. A data não foi confirmada.',
     PROVIDER_RATE_LIMITED: 'A Meta limitou as consultas. Aguarde antes de tentar novamente.',
-    PROVIDER_UNAVAILABLE: 'A Meta está indisponível para esta conferência. Tente novamente mais tarde.',
+    PROVIDER_UNAVAILABLE: 'Não foi possível obter a validade na Meta nesta conferência. Tente novamente mais tarde.',
     PROVIDER_RESPONSE_INVALID: 'Não foi possível confirmar os dados de validade retornados pela Meta.',
     APP_MISMATCH: 'O token pertence a outro app da Meta. Revise o token e o app configurados no GATE.',
     ACCOUNT_MISMATCH: 'A conta do token não corresponde à conta do Instagram configurada. Revise a integração.'
