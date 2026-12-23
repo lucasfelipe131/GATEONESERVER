@@ -11,6 +11,7 @@ import { startLiveOutbox, deliverCoreNotification, sendQrDelivery } from './serv
 import { claimRenewalExecution, expectedRenewalExpiration, recoverPolicyRenewals, invalidateCustomerAccessProvenance, verifyRenewalExecutionBinding, verifyProvisioningExecutionBinding } from './services/renewal-execution.js';
 import { enqueueValidatedRenewalRecovery } from './services/renewal-queue-recovery.js';
 import { CustomerAccessSync } from './services/customer-access-sync.js';
+import { createBitPanelWatchRunner } from './services/bitpanel-watch.js';
 import { createCheckoutPreference, createPixPayment } from './integrations/mercadopago.js';
 import {
   sendAccessCreatedTemplate,
@@ -697,6 +698,12 @@ async function recoverAutomaticCharges() {
 
 async function start() {
   await verifyDatabaseReady(db);
+  const bitPanelWatch = createBitPanelWatchRunner({ db, config, getConfig: effectiveConfig });
+  const checkBitPanelWatch = () => bitPanelWatch.run().catch(() => {
+    console.error(JSON.stringify({ event: 'bitpanel_watch.failed', code: 'STATE_UNAVAILABLE' }));
+  });
+  const bitPanelWatchCron = config.BITPANEL_WATCH_ENABLED
+    ? new CronJob('0 * * * *', checkBitPanelWatch, null, true, config.TIMEZONE) : null;
   const campaignPump = config.WHATSAPP_CAMPAIGNS_ENABLED ? startCampaignPump({
     createCampaigns: async () => new WhatsAppCampaigns({ db, config: await effectiveConfig() })
   }) : null;
@@ -774,6 +781,7 @@ async function start() {
     true,
     config.TIMEZONE
   );
+  if (config.BITPANEL_WATCH_ENABLED) void checkBitPanelWatch();
   await scan();
   await syncContent();
   await syncCustomerAccess();
@@ -781,6 +789,8 @@ async function start() {
   console.log('Worker Gate One Pro iniciado.');
 
   const shutdown = async () => {
+    bitPanelWatchCron?.stop();
+    await bitPanelWatch.stop();
     await campaignPump?.stop();
     await instagramPump?.stop();
     await insightsPump?.stop();
