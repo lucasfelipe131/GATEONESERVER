@@ -94,6 +94,39 @@ async function firstVisible(page, selector) {
   return null;
 }
 
+const BITPANEL_CHALLENGE_SELECTORS = "input[name='cf-turnstile-response'], input[name='g-recaptcha-response'], iframe[src*='challenges.cloudflare.com'], iframe[src*='recaptcha'], [data-sitekey]";
+const humanAuthenticationRequired = () => Object.assign(new Error(
+  'O BitPanel exige autenticação humana. Conclua o login e o CAPTCHA manualmente e importe uma nova sessão autenticada.'
+), { code: 'BITPANEL_READ_REAUTH_REQUIRED' });
+
+async function assertRootEntryDoesNotRequireHuman(page, baseUrl) {
+  assertSupportedBitPanelLayout(page, baseUrl);
+  if (new URL(page.url()).pathname === '/') {
+    try {
+      await page.locator(BITPANEL_LOGIN_SELECTORS.username).first()
+        .waitFor({ state: 'visible', timeout: 5_000 });
+    } catch { /* Recheck the route after bounded hydration/redirect readiness. */ }
+    assertSupportedBitPanelLayout(page, baseUrl);
+    // The observed current login lives at the root. Never try configured
+    // credentials against that new login/CAPTCHA flow.
+    if (new URL(page.url()).pathname === '/') throw humanAuthenticationRequired();
+  }
+}
+
+async function navigateBitPanelEntry(page, url, baseUrl) {
+  // The provider can render a usable page while DOMContentLoaded is still
+  // pending. Readiness is proved by the expected form/table, not by that event.
+  await page.goto(url, { waitUntil: 'commit', timeout: 10_000 });
+  await assertRootEntryDoesNotRequireHuman(page, baseUrl);
+}
+
+async function assertLoginCanBeSubmitted(page, submit) {
+  // Presence is enough, including a hidden Turnstile response control. Its
+  // value is never read and neither a challenge nor a disabled submit is used.
+  if (await page.locator(BITPANEL_CHALLENGE_SELECTORS).count() > 0 ||
+      !await submit.isEnabled()) throw humanAuthenticationRequired();
+}
+
 async function uniqueVisible(candidates) {
   let selected = null;
   for (let index = 0; index < await candidates.count(); index += 1) {
@@ -182,8 +215,7 @@ export async function openBitPanelSession(page, config, { storedSession = Boolea
     const baseUrl = readBaseUrl(config);
     if (new URL(loginUrl).origin !== baseUrl) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
     const listUrl = `${baseUrl}/list`;
-    await page.goto(listUrl, { waitUntil: 'domcontentloaded' });
-    assertSupportedBitPanelLayout(page, baseUrl);
+    await navigateBitPanelEntry(page, listUrl, baseUrl);
     const loginRequired = async () => {
       if (new URL(page.url()).origin !== baseUrl) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
       if (new URL(page.url()).pathname.includes('/login')) return true;
@@ -193,11 +225,13 @@ export async function openBitPanelSession(page, config, { storedSession = Boolea
       return Boolean(username && password && submit);
     };
     if (!await loginRequired()) {
+      await assertRootEntryDoesNotRequireHuman(page, baseUrl);
       if (page.url() !== listUrl) throw readFailure('BITPANEL_READ_UNAVAILABLE');
       let tableReady = false;
       try { await page.locator('table tbody').waitFor({ state: 'visible' }); tableReady = true; }
       catch { /* A delayed authentication redirect is checked below. */ }
       assertSupportedBitPanelLayout(page, baseUrl);
+      await assertRootEntryDoesNotRequireHuman(page, baseUrl);
       if (!await loginRequired()) {
         if (!tableReady || page.url() !== listUrl) throw readFailure('BITPANEL_READ_UNAVAILABLE');
         return;
@@ -205,8 +239,7 @@ export async function openBitPanelSession(page, config, { storedSession = Boolea
     }
     // Only an actual login redirect/form allows falling back to configured credentials.
   }
-  await page.goto(loginUrl, { waitUntil: 'domcontentloaded' });
-  assertSupportedBitPanelLayout(page, readBaseUrl(config));
+  await navigateBitPanelEntry(page, loginUrl, readBaseUrl(config));
 
   const username = await firstVisible(page, BITPANEL_LOGIN_SELECTORS.username);
   const password = await firstVisible(page, BITPANEL_LOGIN_SELECTORS.password);
@@ -224,6 +257,7 @@ export async function openBitPanelSession(page, config, { storedSession = Boolea
     throw new Error('O BitPanel exige autenticação humana. Gere e importe uma nova sessão autenticada.');
   }
 
+  await assertLoginCanBeSubmitted(page, submit);
   await username.fill(config.BITPANEL_USERNAME);
   await password.fill(config.BITPANEL_PASSWORD);
   await submit.click();
@@ -721,7 +755,8 @@ function statusFromBitPanel(value, expiryDate) {
 export async function testBitPanelConnection(config, { withSession = runWithBrowser } = {}) {
   return withSession(config, async (page) => {
     const baseUrl = readBaseUrl(config);
-    await page.goto(`${baseUrl}/list`, { waitUntil: 'domcontentloaded' });
+    await navigateBitPanelEntry(page, `${baseUrl}/list`, baseUrl);
+    if (new URL(page.url()).pathname.includes('/login')) throw humanAuthenticationRequired();
     await waitForBitPanelListData(page, baseUrl, { waitForNetworkIdle: false });
     return { ok: true, message: 'Login confirmado e lista de clientes encontrada.' };
   });
