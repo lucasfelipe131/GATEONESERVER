@@ -47,6 +47,7 @@ import {
 } from './security.js';
 import { scanBilling, markPaymentApproved } from './services/billing.js';
 import { createBillingAutomation } from './services/live-billing.js';
+import { readBitPanelWatchState } from './services/bitpanel-watch.js';
 import { reconcileMercadoPagoPayment } from './services/mercadopago-reconciliation.js';
 import {
   getCustomerContext,
@@ -2672,6 +2673,10 @@ app.get('/api/admin/settings', { preHandler: protect(CAPABILITIES.SETTINGS_READ)
       openai: status.configured.openai
     },
     mercadoPago,
+    bitpanelWatch: {
+      enabled: config.BITPANEL_WATCH_ENABLED === true,
+      state: await readBitPanelWatchState(db)
+    },
     instagramConfig:{accountId:status.runtime.INSTAGRAM_ACCOUNT_ID || '',loginType:status.runtime.INSTAGRAM_LOGIN_TYPE || 'instagram',
       graphVersion:status.runtime.INSTAGRAM_GRAPH_VERSION || 'v27.0',mediaAllowedHosts:status.runtime.INSTAGRAM_MEDIA_ALLOWED_HOSTS || ''}
   };

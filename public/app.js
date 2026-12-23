@@ -856,6 +856,37 @@ async function checkInstagramTokenStatus() {
 
 $('#instagramTokenCheck').addEventListener('click', checkInstagramTokenStatus);
 
+function bitPanelWatchMessage(watch) {
+  const enabled = watch?.enabled === true;
+  const observation = watch?.state;
+  const messages = {
+    SESSION_REQUIRED: 'Atualize a sessão autenticada do BitPanel para permitir as consultas no servidor.',
+    UNAVAILABLE: 'O servidor não conseguiu conferir os chamados e a API nesta consulta.',
+    API_DISABLED: 'Consulta concluída no servidor. A API do BitPanel continua desativada.',
+    REPLY_RECEIVED: 'Há resposta em um dos chamados do BitPanel. A orientação precisa ser analisada para continuar a integração.',
+    API_ACCESS_CHANGED_UNVERIFIED: 'O acesso à API mudou. A liberação precisa ser validada antes de continuar a integração.'
+  };
+  const message = Object.hasOwn(messages, observation?.status)
+    ? messages[observation.status] : messages.UNAVAILABLE;
+  let text = !enabled
+    ? 'Acompanhamento no servidor: desativado.'
+    : !observation
+      ? 'Acompanhamento no servidor configurado. Aguardando a primeira consulta.'
+      : `Acompanhamento no servidor: ${message}`;
+  const checkedAt = observation?.checkedAt;
+  if (typeof checkedAt === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(checkedAt) && Number.isFinite(Date.parse(checkedAt))) {
+    text += ` Última consulta: ${new Intl.DateTimeFormat('pt-BR', {
+      dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo'
+    }).format(new Date(checkedAt))} (Brasília).`;
+  }
+  return `${text} A ativação de cadastros e renovações é validada separadamente.`;
+}
+
+function renderBitPanelWatch(watch) {
+  const element = $('#bitpanelWatchStatus');
+  if (element) element.textContent = bitPanelWatchMessage(watch);
+}
+
 async function loadSettings() {
   const result = await api('/api/admin/settings');
   state.settings = result;
@@ -879,6 +910,7 @@ async function loadSettings() {
   $('#bitpanelSessionStatus').textContent = result.integrations.bitpanelSession
     ? 'Sessão autenticada protegida e pronta para teste.'
     : 'Nenhuma sessão autenticada importada. Gere o arquivo no computador onde você acessa o BitPanel.';
+  renderBitPanelWatch(result.bitpanelWatch);
   renderAutomationReadiness('#automationReadinessSettings', result);
   updateSafety(settings.global_pause);
   updateInstagramTokenStatusAccess();
