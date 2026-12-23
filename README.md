@@ -223,8 +223,8 @@ receber lembretes.
 
 ## BitPanel
 
-O BitPanel não possui API, portanto a integração usa Playwright. O fluxo foi
-mapeado diretamente no painel e agora cobre:
+O BitPanel disponibiliza uma **API Revendedor**, sujeita à elegibilidade da
+conta. A integração existente usa Playwright e cobre o layout legado `/list`:
 
 - busca de uma lista por usuário;
 - leitura do ID e da validade;
@@ -234,6 +234,12 @@ mapeado diretamente no painel e agora cobre:
 - captura do usuário e da senha gerada automaticamente;
 - verificação da validade depois da operação;
 - evidência em imagem e revisão manual quando houver falha.
+
+A interface atual `/lines` ainda não fornece ao adaptador um vínculo verificado
+de ID e proprietário. Ela permanece bloqueada para operações financeiras. Na
+conferência de 23/12/2026, a conta também não atendia aos requisitos da API.
+Veja as observações e os pré-requisitos de ativação em
+[BITPANEL-NOVA-INTERFACE.md](docs/BITPANEL-NOVA-INTERFACE.md).
 
 Configure somente no serviço `worker`:
 
@@ -254,13 +260,16 @@ npx playwright install chromium
 npm run bitpanel:auth
 ```
 
-Faça o login e resolva o CAPTCHA na janela aberta. Quando a lista de clientes
-aparecer, confirme no terminal. O arquivo `bitpanel-session.json` será criado
-localmente; importe-o em **Configurações → BitPanel → Sessão autenticada**. O
-arquivo é criptografado antes de ser salvo e seu conteúdo nunca aparece no
-painel ou nos logs. Não envie esse arquivo por WhatsApp ou e-mail. Quando a
+Faça o login e resolva o CAPTCHA na janela aberta. O helper confere a tela de
+listas e salva automaticamente o arquivo privado `bitpanel-session.json`.
+Use `npm run bitpanel:auth -- --keep-open` para manter a janela aberta após a
+captura. Importe o arquivo em **Configurações → BitPanel → Sessão autenticada**.
+Ele contém credenciais de sessão e é criptografado ao ser salvo no GATE; seu
+conteúdo não aparece no painel ou nos logs. Não envie esse arquivo por
+WhatsApp ou e-mail. O login em outro navegador não atualiza o servidor. Quando a
 sessão expirar, gere e importe outra — o sistema pausa com uma mensagem clara,
-sem tentar contornar a verificação humana.
+sem tentar contornar a verificação humana. A captura da sessão `/lines` não
+valida o adaptador financeiro nem ativa cadastros e renovações.
 
 Mantenha `BITPANEL_MODE=simulation` e
 `RENEWAL_REQUIRES_APPROVAL=true` no primeiro piloto. Clientes novos são

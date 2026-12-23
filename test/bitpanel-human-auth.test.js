@@ -186,6 +186,41 @@ test('a stable provider homepage opens the protected list and visible DOM succee
   assert.equal(f.calls.navigation[0].options.waitUntil, 'commit');assert.equal(f.calls.contents, 0);assert.equal(f.calls.fieldActions, 0);
 });
 
+test('the authenticated dashboard opens lines only after its own protected navigation is present and never becomes READY itself', async () => {
+  assert.equal(bitPanelHumanAuthState({ url: `${origin}/dashboard`, dashboardProtectedReady: true }), 'OPEN_LIST');
+  assert.equal(bitPanelHumanAuthState({ url: `${origin}/dashboard`, linesProtectedReady: true, tableProtectedReady: true }), 'WAITING');
+  const f = pageFixture({ url: `${origin}/dashboard`, navigation: ['/lines', '/dashboard', '/finance'],
+    navigate: (_url, state) => {
+      state.url = `${origin}/lines`;state.table = true;
+      state.headers = ['Estado', 'Usuário', 'Senha', 'Telas', 'Status', 'Validade', 'Ações'];
+    } });
+  const { context, calls, listeners } = contextFixture([f.page]), clock = clockFixture();
+  assert.equal(await waitForHumanBitPanelSession(context, { ...clock, timeoutMs: 5_000 }), f.page);
+  assert.equal(f.calls.navigation.length, 1);assert.equal(f.calls.navigation[0].url, `${origin}/lines`);
+  assert.equal(f.calls.navigation[0].options.waitUntil, 'commit');assert.equal(calls.storage, 0);
+  assert.equal(listeners.size, 0);assert.equal(f.calls.contents, 0);assert.equal(f.calls.fieldActions, 0);
+});
+
+test('impostor dashboards, foreign origins, partial navigation, queries, login and CAPTCHA cannot open lines or capture a session', async () => {
+  const navigation = ['/lines', '/dashboard', '/finance'];
+  for (const options of [{ url: `${origin}/dashboard` },
+    { url: `${origin}/dashboard`, navigation: ['/lines', '/dashboard'] },
+    { url: `${origin}/dashboard`, navigation: ['/dashboard', '/finance'] },
+    { url: `${origin}/dashboard`, navigation, login: true },
+    { url: `${origin}/dashboard`, navigation, loginButton: true },
+    { url: `${origin}/dashboard`, navigation, captcha: true },
+    { url: `${origin}/dashboard`, navigation, captchaControl: true },
+    { url: 'https://outside.invalid/dashboard', navigation },
+    { url: `${origin}/dashboard?filter=all`, navigation },
+    { url: `${origin}/dashboard#other`, navigation },
+    { url: `${origin}/dashboard-other`, navigation }]) {
+    const f = pageFixture(options), { context, calls, listeners } = contextFixture([f.page]), clock = clockFixture();
+    await assert.rejects(waitForHumanBitPanelSession(context, { ...clock, timeoutMs: 5_000 }), { code: 'BITPANEL_AUTH_TIMEOUT' });
+    assert.equal(f.calls.navigation.length, 0);assert.equal(calls.storage, 0);assert.equal(listeners.size, 0);
+    assert.equal(f.calls.contents, 0);assert.equal(f.calls.fieldActions, 0);
+  }
+});
+
 test('visible login or CAPTCHA on a homepage cannot trigger navigation or saving, including a hidden first password field', async () => {
   for (const options of [{ login: true }, { login: [false, true] }, { captcha: true }]) {
     const f = pageFixture({ url: origin, ...options }), { context } = contextFixture([f.page]), clock = clockFixture();
@@ -246,4 +281,56 @@ test('CLI paths and legacy auto flags are parsed in either order without treatin
   for (const args of [['--unknown'], ['--auto', '--auto'], ['a.json', 'b.json'], ['--output'], ['--output', '--auto']])
     assert.throws(() => parseBitPanelAuthArgs(args), { code: 'BITPANEL_AUTH_ARGUMENTS_INVALID' });
   assert.equal(safeBitPanelAuthError({ code: privateValue, message: privateValue }), 'BITPANEL_AUTH_UNAVAILABLE');
+});
+
+test('keep-open is an optional flag in either CLI order and rejects repeated or valued forms', () => {
+  for (const args of [['--keep-open'], ['--auto', '--keep-open'], ['--keep-open', '--auto']])
+    assert.deepEqual(parseBitPanelAuthArgs(args), { outputPath: resolve('bitpanel-session.json'), keepOpen: true });
+  for (const args of [['--keep-open', '--output', 'synthetic.json'], ['synthetic.json', '--keep-open'],
+    ['--auto', '--output', 'synthetic.json', '--keep-open']])
+    assert.deepEqual(parseBitPanelAuthArgs(args), { outputPath: resolve('synthetic.json'), keepOpen: true });
+  for (const args of [['--keep-open', '--keep-open'], ['--keep-open=true'], ['--keep-open=0'], ['--keep-open', '--unknown']])
+    assert.throws(() => parseBitPanelAuthArgs(args), { code: 'BITPANEL_AUTH_ARGUMENTS_INVALID' });
+});
+
+test('keep-open saves and emits success before waiting, preserves the open window and finishes when the user closes it', async () => {
+  const f = pageFixture({ url: `${origin}/list`, table: true }), { context, calls, listeners } = contextFixture([f.page]);
+  let saved = false, announced = false, enteredHold, releaseHold, settled = false, time = 0;
+  const holding = new Promise(resolve => { enteredHold = resolve; });
+  const release = new Promise(resolve => { releaseHold = resolve; });
+  const result = captureHumanBitPanelSession({ keepOpen: true, keepOpenTimeoutMs: 2_000, timeoutMs: 2_000,
+    ensureProfile: async () => {}, launch: async () => context, now: () => time,
+    save: async () => { saved = true; }, emit: code => { if (code === 'BITPANEL_AUTH_SESSION_SAVED') announced = true; },
+    sleep: async duration => { time += duration;if (announced) {
+      assert.equal(saved, true);assert.equal(calls.close, 0);enteredHold();await release;
+    } }
+  }).then(value => { settled = true;return value; });
+  await holding;
+  assert.equal(settled, false);assert.equal(calls.storage, 1);assert.equal(calls.close, 0);
+  const readsAfterCapture = f.calls.headerReads;
+  f.state.closed = true;listeners.get('close')?.();releaseHold();
+  assert.deepEqual(await result, { code: 'BITPANEL_AUTH_SESSION_SAVED' });
+  assert.equal(calls.close, 1);assert.equal(listeners.size, 0);assert.equal(f.calls.headerReads, readsAfterCapture);
+  assert.equal(f.calls.fieldActions, 0);assert.equal(f.calls.contents, 0);
+});
+
+test('keep-open has a thirty-minute upper bound and closes without capturing storage again', async () => {
+  const f = pageFixture({ url: `${origin}/list`, table: true }), { context, calls, listeners } = contextFixture([f.page]);
+  const clock = clockFixture();let savedAt, readsAfterCapture;
+  const result = await captureHumanBitPanelSession({ ...clock, keepOpen: true, keepOpenTimeoutMs: 60 * 60_000,
+    timeoutMs: 2_000, ensureProfile: async () => {}, launch: async () => context, save: async () => {},
+    emit: code => { if (code === 'BITPANEL_AUTH_SESSION_SAVED') { savedAt = clock.now();readsAfterCapture = f.calls.headerReads; } } });
+  assert.equal(result.code, 'BITPANEL_AUTH_SESSION_SAVED');assert.equal(clock.now() - savedAt, 30 * 60_000);
+  assert.equal(calls.close, 1);assert.equal(calls.storage, 1);assert.equal(listeners.size, 0);
+  assert.equal(f.calls.headerReads, readsAfterCapture);assert.equal(f.calls.contents, 0);assert.equal(f.calls.fieldActions, 0);
+});
+
+test('a failed save with keep-open never announces success or enters the window wait', async () => {
+  const f = pageFixture({ url: `${origin}/list`, table: true }), { context, calls, listeners } = contextFixture([f.page]);
+  const clock = clockFixture(), emitted = [];
+  await assert.rejects(captureHumanBitPanelSession({ ...clock, keepOpen: true, timeoutMs: 2_000,
+    ensureProfile: async () => {}, launch: async () => context, save: async () => { throw Error(privateValue); },
+    emit: code => emitted.push(code) }), { code: 'BITPANEL_AUTH_UNAVAILABLE' });
+  assert.equal(emitted.includes('BITPANEL_AUTH_SESSION_SAVED'), false);assert.equal(calls.close, 1);
+  assert.equal(calls.storage, 1);assert.equal(listeners.size, 0);assert.equal(JSON.stringify(emitted).includes(privateValue), false);
 });
