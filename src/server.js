@@ -74,6 +74,7 @@ import { SocialContentAgent } from './services/social-content-agent.js';
 import { automationOverview } from './services/automation-overview.js';
 import { registerAutomationRoutes } from './automation-routes.js';
 import { registerInstagramRoutes } from './instagram-routes.js';
+import { registerInstagramTokenStatusRoute } from './instagram-token-status-routes.js';
 import { registerWhatsAppConnectionRoutes } from './whatsapp-connection-routes.js';
 import { registerPublicCatalogRoutes, assertPublicLeadIsNew, assertReviewedPublicPlan } from './public-catalog-routes.js';
 import { PgCommandCenter, registerCommandCenter } from './services/command-center.js';
@@ -2877,6 +2878,8 @@ app.post('/api/admin/integrations/:provider/test', {
   }
   return { ok: true, message: 'WhatsApp Cloud API conectado.' };
 });
+
+registerInstagramTokenStatusRoute(app, { protect, getConfig: () => getRuntimeConfig(db, config) });
 
 app.get('/api/admin/ai/history', { preHandler: protect(CAPABILITIES.AI_ADMIN_USE) }, async (request) => {
   const result = await db.query(

@@ -73,6 +73,8 @@ const schema = z.object({
   INSTAGRAM_INSIGHTS_ENABLED: bool(false),
   AI_INSTAGRAM_CAMPAIGNS_ENABLED: bool(false),
   INSTAGRAM_ACCOUNT_ID: z.string().optional(),
+  INSTAGRAM_APP_ID: z.preprocess(value => typeof value === 'string' && !value.trim() ? undefined : value,
+    z.string().trim().regex(/^[1-9]\d{0,30}$/).optional()),
   INSTAGRAM_ACCESS_TOKEN: z.string().optional(),
   INSTAGRAM_GRAPH_VERSION: z.string().default('v27.0'),
   INSTAGRAM_LOGIN_TYPE: z.enum(['instagram', 'facebook']).default('instagram'),

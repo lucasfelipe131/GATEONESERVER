@@ -488,7 +488,8 @@
                 <label>ID da conta profissional<input name="INSTAGRAM_ACCOUNT_ID" inputmode="numeric" /></label><label>Token de acesso<input name="INSTAGRAM_ACCESS_TOKEN" type="password" autocomplete="off" placeholder="Deixe vazio para manter o atual" /></label>
                 <label>Conexão usada<select name="INSTAGRAM_LOGIN_TYPE"><option value="instagram">Instagram Login</option><option value="facebook">Meta Unified Login / Facebook Login</option></select></label><label>Versão da API<input name="INSTAGRAM_GRAPH_VERSION" value="v27.0" /></label>
                 <label>Domínios públicos das imagens<input name="INSTAGRAM_MEDIA_ALLOWED_HOSTS" placeholder="imagens.seu-dominio.com, www.seu-dominio.com" /></label><p class="hint">Autorize somente os domínios em que você mantém as imagens finais. A liberação de publicação automática é feita após conferir a conexão e o calendário.</p>
-                <div class="integration-actions"><button class="btn btn-secondary test-integration" type="button">Testar conexão</button><button class="btn btn-primary" type="submit">Salvar Instagram</button></div>
+                <div class="integration-actions"><button class="btn btn-secondary test-integration" type="button">Testar conexão</button><button id="instagramTokenCheck" class="btn btn-secondary" type="button" hidden disabled>Conferir validade do token</button><button class="btn btn-primary" type="submit">Salvar Instagram</button></div>
+                <p id="instagramTokenStatus" class="campaign-notice" role="status" aria-live="polite" data-state="idle">Confira a validade do token salvo no GATE. Esta consulta preserva os campos ainda não salvos.</p>
               </form>
             </article>
             <article class="panel integration-config">
