@@ -4,6 +4,7 @@ import { createCampaigns } from './campaigns.js';
 import { createAutomation } from './automation.js';
 import { createInstagram } from './instagram.js';
 import { createWhatsAppConnection } from './whatsapp-connection.js';
+import { createStepUp } from './step-up.js';
 
 const state = {
   user: null,
@@ -30,6 +31,10 @@ const dateTime = (value) =>
 const escapeHtml = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[character]);
 
+const stepUp = createStepUp({ document });
+let stepUpAuthenticationPending = false;
+let stepUpSessionVersion = 0;
+
 async function api(path, options = {}) {
   const { stepUpRetry = true, ...fetchOptions } = options;
   const headers = { ...(fetchOptions.headers || {}) };
@@ -49,14 +54,31 @@ async function api(path, options = {}) {
     stepUpRetry &&
     path !== '/api/auth/step-up'
   ) {
-    const password = window.prompt('Confirme sua senha para concluir esta operação crítica:');
-    if (!password) throw new Error('Operação cancelada: confirmação de segurança necessária.');
-    await api('/api/auth/step-up', {
-      method: 'POST',
-      body: JSON.stringify({ password, capability: body.capability }),
-      stepUpRetry: false
+    if (stepUpAuthenticationPending) throw Object.assign(new Error('Já existe uma confirmação de segurança em andamento.'), {
+      code: 'STEP_UP_BUSY'
     });
-    return api(path, { ...options, stepUpRetry: false });
+    stepUpAuthenticationPending = true;
+    const sessionVersion = stepUpSessionVersion;
+    let password;
+    try {
+      password = await stepUp.requestPassword();
+      if (sessionVersion !== stepUpSessionVersion) throw new Error('Operação cancelada: a sessão foi encerrada.');
+      try {
+        await api('/api/auth/step-up', {
+          method: 'POST',
+          body: JSON.stringify({ password, capability: body.capability }),
+          stepUpRetry: false
+        });
+      } finally {
+        password = undefined;
+      }
+      if (sessionVersion !== stepUpSessionVersion) throw new Error('Operação cancelada: a sessão foi encerrada.');
+      return await api(path, { ...options, stepUpRetry: false });
+    } finally {
+      password = undefined;
+      stepUp.cancel();
+      stepUpAuthenticationPending = false;
+    }
   }
   if (!response.ok) throw Object.assign(new Error(body.error || body.message || 'Não foi possível concluir.'), {code: body.code});
   return body;
@@ -71,6 +93,8 @@ function toast(message, type = '') {
 }
 
 function showLogin() {
+  stepUpSessionVersion += 1;
+  stepUp.cancel();
   whatsappConnection.leave();
   $('#loginShell').classList.remove('hidden');
   $('#appShell').classList.add('hidden');

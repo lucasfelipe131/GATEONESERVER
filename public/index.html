@@ -522,6 +522,16 @@
       </main>
     </div>
 
+    <dialog id="stepUpDialog" role="dialog" aria-modal="true" aria-labelledby="stepUpTitle" aria-describedby="stepUpDescription">
+      <form method="dialog" class="dialog-form" id="stepUpForm">
+        <div class="dialog-head"><h2 id="stepUpTitle">Confirme sua senha</h2><button class="icon-button" type="button" data-step-up-cancel aria-label="Cancelar confirmação">×</button></div>
+        <p class="muted" id="stepUpDescription">Confirme sua senha do GATE para concluir esta operação protegida.</p>
+        <label>Senha do GATE<input id="stepUpPassword" type="password" autocomplete="current-password" required /></label>
+        <p class="form-error" id="stepUpError" role="alert"></p>
+        <div class="dialog-actions"><button class="btn btn-secondary" type="button" data-step-up-cancel>Cancelar</button><button class="btn btn-primary" type="submit">Confirmar senha</button></div>
+      </form>
+    </dialog>
+
     <dialog id="customerDialog">
       <form method="dialog" class="dialog-form" id="customerForm">
         <div class="dialog-head"><div><span class="eyebrow">CADASTRO</span><h2>Novo cliente</h2></div><button class="icon-button" value="cancel">×</button></div>
