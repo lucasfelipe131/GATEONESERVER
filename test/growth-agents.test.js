@@ -33,7 +33,7 @@ test('inbound growth agents qualify persistent leads without creating financial 
     await db.query('DELETE FROM customers');growth=makeAgent();planReads=0;clock=0;}
   const count=async table=>(await db.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n;
   const stage=async()=>(await repository.find(identity));
-  async function qualifyUntilPlan(){await handle('Quero assinar');await handle('PULAR');await handle('Smart TV Samsung');}
+  async function qualifyUntilPlan(){await handle('Quero assinar');await handle('PULAR');return handle('Smart TV Samsung');}
   try {
     await migrateDatabase(db);
     await t.test('one question at a time, durable profile, authoritative plan and checkout with no provisioning',async()=>{
@@ -61,6 +61,61 @@ test('inbound growth agents qualify persistent leads without creating financial 
       await reset();await qualifyUntilPlan();plans=[];const unavailable=await handle('mensal');
       assert.equal(unavailable.outcome,'GROWTH_CATALOG_UNAVAILABLE');assert.equal((await stage()).stage,'QUALIFYING');
       plans=[{code:'monthly',name:'Mensal cadastrado',price_cents:4200},{code:'annual',name:'Anual cadastrado',price_cents:42000}];
+    });
+    await t.test('prospects see the total price and catalogued cycle for every plan before and after selecting it',async()=>{
+      const previousPlans=plans;
+      plans=[
+        {code:'monthly',name:'Mensal',price_cents:3000,duration_months:1},
+        {code:'quarterly',name:'Trimestral',price_cents:8500,duration_months:3},
+        {code:'semiannual',name:'Semestral',price_cents:15000,duration_months:6},
+        {code:'annual',name:'Anual',price_cents:27000,duration_months:12}
+      ];
+      const offers=[
+        ['Mensal','R$ 30,00 pelo ciclo completo de 1 mês'],
+        ['Trimestral','R$ 85,00 pelo ciclo completo de 3 meses'],
+        ['Semestral','R$ 150,00 pelo ciclo completo de 6 meses'],
+        ['Anual','R$ 270,00 pelo ciclo completo de 12 meses']
+      ];
+      try {
+        for(const [choice,offer] of offers) {
+          await reset();const listed=await qualifyUntilPlan();
+          for(const [,expected] of offers)assert.ok(listed.reply.replace(/\s/g,' ').includes(expected),listed.reply);
+          const selected=await handle(choice);
+          assert.equal(selected.outcome,'GROWTH_QUALIFIED');
+          assert.ok(selected.reply.replace(/\s/g,' ').includes(offer),selected.reply);
+          assert.doesNotMatch(selected.reply,/por mês|mensalidade/i);
+        }
+      } finally {plans=previousPlans;}
+    });
+    await t.test('a changed catalogued cycle is reread on selection and also shown when the contracting page is unavailable',async()=>{
+      const previousPlans=plans;
+      try {
+        plans=[{code:'quarterly',name:'Trimestral',price_cents:8500,duration_months:3}];
+        await reset();assert.match((await qualifyUntilPlan()).reply,/ciclo completo de 3 meses/);
+        plans=[{code:'quarterly',name:'Trimestral atualizado',price_cents:9000,duration_months:4}];
+        const selected=await handle('Trimestral');
+        assert.equal(selected.outcome,'GROWTH_QUALIFIED');
+        assert.match(selected.reply,/R\$\s*90,00 pelo ciclo completo de 4 meses/);
+        assert.doesNotMatch(selected.reply,/85,00|ciclo completo de 3 meses/);
+        growth=makeAgent({publicBaseUrl:'http://gate.synthetic.example'});
+        const unavailable=await handle('Oi');
+        assert.match(unavailable.reply,/R\$\s*90,00 pelo ciclo completo de 4 meses/);
+        assert.match(unavailable.reply,/ATENDENTE/);assert.doesNotMatch(unavailable.reply,/https?:\/\//);
+      } finally {plans=previousPlans;}
+    });
+    await t.test('missing or invalid cycle data never becomes a duration inferred from the plan code',async()=>{
+      const previousPlans=plans;
+      try {
+        for(const duration of [undefined,null,'3',0,-3,1.5,Infinity,Number.MAX_SAFE_INTEGER+1]) {
+          plans=[{code:'quarterly',name:'Trimestral',price_cents:8500,duration_months:duration}];
+          await reset();const listed=await qualifyUntilPlan();
+          assert.match(listed.reply,/R\$\s*85,00/);assert.doesNotMatch(listed.reply,/ciclo completo de \d/);
+          const selected=await handle('Trimestral');
+          assert.equal(selected.outcome,'GROWTH_QUALIFIED');
+          assert.match(selected.reply,/R\$\s*85,00/);assert.doesNotMatch(selected.reply,/ciclo completo de \d/);
+          assert.equal(selected.facts.plans[0].duration_months,null);
+        }
+      } finally {plans=previousPlans;}
     });
     await t.test('a stale CRM opt-out is imported, remains silent, and explicit resume never grants marketing consent',async()=>{
       await reset();await db.query("INSERT INTO leads(whatsapp_e164,status) VALUES('5511999994321','opted_out')");

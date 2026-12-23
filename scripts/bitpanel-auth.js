@@ -21,19 +21,22 @@ export function bitPanelAuthOrigin(value = 'https://bitpanel.vip') {
 }
 
 export function parseBitPanelAuthArgs(args) {
-  let outputPath, automatic = false;
+  let outputPath, automatic = false, keepOpen = false;
   for (let index = 0; index < args.length; index++) {
     const value = args[index];
     if (value === '--auto') {
       if (automatic) throw fail('BITPANEL_AUTH_ARGUMENTS_INVALID');
       automatic = true;
+    } else if (value === '--keep-open') {
+      if (keepOpen) throw fail('BITPANEL_AUTH_ARGUMENTS_INVALID');
+      keepOpen = true;
     } else if (value === '--output') {
       if (outputPath || !args[index + 1] || args[index + 1].startsWith('--')) throw fail('BITPANEL_AUTH_ARGUMENTS_INVALID');
       outputPath = args[++index];
     } else if (!value.startsWith('-') && !outputPath) outputPath = value;
     else throw fail('BITPANEL_AUTH_ARGUMENTS_INVALID');
   }
-  return { outputPath: resolve(outputPath || 'bitpanel-session.json') };
+  return { outputPath: resolve(outputPath || 'bitpanel-session.json'), ...(keepOpen ? { keepOpen: true } : {}) };
 }
 
 export function bitPanelListHeadersReady(headers) {
@@ -53,7 +56,7 @@ export function bitPanelLinesHeadersReady(headers) {
 
 /** Classify only generic page state; never inspect customer rows, credentials or CAPTCHA contents. */
 export function bitPanelHumanAuthState({ url, baseUrl = 'https://bitpanel.vip', tableProtectedReady = false,
-  linesProtectedReady = false, loginVisible = false, captchaVisible = false } = {}) {
+  linesProtectedReady = false, dashboardProtectedReady = false, loginVisible = false, captchaVisible = false } = {}) {
   const origin = bitPanelAuthOrigin(baseUrl);
   let current;
   try { current = new URL(url); } catch { return 'IGNORED'; }
@@ -61,6 +64,7 @@ export function bitPanelHumanAuthState({ url, baseUrl = 'https://bitpanel.vip', 
   if (/\/login(?:\/|$)/i.test(current.pathname) || loginVisible || captchaVisible) return 'WAITING';
   if (current.pathname === '/lines' && !current.search && !current.hash && linesProtectedReady) return 'READY';
   if (['/list', '/list/'].includes(current.pathname) && tableProtectedReady) return 'READY';
+  if (current.pathname === '/dashboard' && !current.search && !current.hash && dashboardProtectedReady) return 'OPEN_LIST';
   return current.pathname === '/' ? 'OPEN_LIST' : 'WAITING';
 }
 
@@ -85,6 +89,12 @@ async function genericPageState(page, baseUrl) {
   const loginVisible = passwordVisible || loginButtonVisible, captchaVisible = captchaWidgetVisible || captchaControlCount > 0;
   let tableProtectedReady = false, linesProtectedReady = false;
   const pathname = new URL(observedUrl).pathname;
+  const ownOrigin = bitPanelAuthOrigin(baseUrl);
+  const ownNavigationReady = async () => (await Promise.all(['/lines', '/dashboard', '/finance'].map(path =>
+    visible(`a[href='${path}'],a[href='${ownOrigin}${path}']`)))).every(Boolean);
+  // A completed login can land on the dashboard. Its own navigation permits
+  // opening the list only; a dashboard never proves a capturable session.
+  const dashboardProtectedReady = pathname === '/dashboard' && !loginVisible && !captchaVisible && await ownNavigationReady();
   if (tableVisible && ['/list', '/list/', '/lines'].includes(pathname)) {
     const headers = page.locator('table thead th'), count = await headers.count(), names = [];
     if (count <= 100) for (let index = 0; index < count; index++) {
@@ -92,15 +102,12 @@ async function genericPageState(page, baseUrl) {
       if (await header.isVisible().catch(() => false)) names.push(await header.innerText());
     }
     if (pathname === '/lines') {
-      const ownOrigin = bitPanelAuthOrigin(baseUrl);
-      const ownNavigation = await Promise.all(['/lines', '/dashboard', '/finance'].map(path =>
-        visible(`a[href='${path}'],a[href='${ownOrigin}${path}']`)));
-      linesProtectedReady = count <= 100 && bitPanelLinesHeadersReady(names) && ownNavigation.every(Boolean) &&
+      linesProtectedReady = count <= 100 && bitPanelLinesHeadersReady(names) && await ownNavigationReady() &&
         await page.locator('table').count() === 1 && await page.locator('table tbody').count() === 1;
     } else tableProtectedReady = count <= 100 && bitPanelListHeadersReady(names);
   }
   if (page.url() !== observedUrl) return 'WAITING';
-  return bitPanelHumanAuthState({ url: observedUrl, baseUrl, tableProtectedReady, linesProtectedReady, loginVisible, captchaVisible });
+  return bitPanelHumanAuthState({ url: observedUrl, baseUrl, tableProtectedReady, linesProtectedReady, dashboardProtectedReady, loginVisible, captchaVisible });
 }
 
 /** The caller owns cleanup. Navigation is read-only; all authentication stays with the human. */
@@ -162,11 +169,30 @@ async function saveStorageState(state, outputPath) {
   finally { await unlink(temporary).catch(() => {}); }
 }
 
+async function waitForCapturedWindowClose(context, { timeoutMs = TIMEOUT_MS, now = () => Date.now(),
+  sleep = ms => new Promise(done => setTimeout(done, ms)), cancelled = () => false } = {}) {
+  const duration = Number.isFinite(timeoutMs) ? Math.max(1, Math.min(TIMEOUT_MS, timeoutMs)) : TIMEOUT_MS;
+  const deadline = now() + duration;
+  let closed = false;
+  const onClose = () => { closed = true; };
+  context.on('close', onClose);
+  try {
+    while (!closed && !cancelled() && now() < deadline) {
+      // Only lifecycle metadata is observed after capture, never page contents.
+      let open = false;
+      try { open = context.pages().some(page => !page.isClosed()); } catch { break; }
+      if (!open) break;
+      await sleep(Math.min(250, Math.max(1, deadline - now())));
+    }
+  } finally { context.off('close', onClose); }
+}
+
 /** Returns only a status code. Browser/session contents never appear in output or errors. */
 export async function captureHumanBitPanelSession({ baseUrl = 'https://bitpanel.vip', outputPath = resolve('bitpanel-session.json'),
   profilePath = resolve('data/bitpanel-auth'), launch = options => chromium.launchPersistentContext(profilePath, options),
   ensureProfile = () => mkdir(profilePath, { recursive: true }), save = saveStorageState, emit = () => {},
-  timeoutMs = TIMEOUT_MS, now = () => Date.now(), sleep, cancelled = () => false } = {}) {
+  timeoutMs = TIMEOUT_MS, keepOpen = false, keepOpenTimeoutMs = TIMEOUT_MS,
+  now = () => Date.now(), sleep, cancelled = () => false } = {}) {
   const origin = bitPanelAuthOrigin(baseUrl);
   let context;
   try {
@@ -185,6 +211,7 @@ export async function captureHumanBitPanelSession({ baseUrl = 'https://bitpanel.
     if (await genericPageState(authenticated, origin) !== 'READY') throw fail('BITPANEL_AUTH_SESSION_NOT_READY');
     await save(state, outputPath);
     emit('BITPANEL_AUTH_SESSION_SAVED');
+    if (keepOpen === true) await waitForCapturedWindowClose(context, { timeoutMs: keepOpenTimeoutMs, now, sleep, cancelled });
     return { code: 'BITPANEL_AUTH_SESSION_SAVED' };
   } catch (error) { throw fail(safeBitPanelAuthError(error)); }
   finally { if (context) await context.close().catch(() => {}); }

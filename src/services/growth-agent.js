@@ -63,10 +63,16 @@ function safePlans(value) {
   return (Array.isArray(value)?value:[]).filter(plan=>PLAN_CODES.has(plan.code) &&
     Number.isInteger(plan.price_cents) && plan.price_cents>0 && (plan.currency==null||plan.currency==='BRL') && typeof plan.name==='string' &&
     plan.name.length<=100 && !/[\r\n<>]|https?:|\b(?:senha|password|token)\b/i.test(plan.name))
-    .map(plan=>({code:plan.code,name:plan.name,price_cents:plan.price_cents,currency:'BRL'}));
+    .map(plan=>({code:plan.code,name:plan.name,price_cents:plan.price_cents,currency:'BRL',
+      duration_months:Number.isSafeInteger(plan.duration_months)&&plan.duration_months>0 ? plan.duration_months : null}));
+}
+function growthPlanOffer(plan) {
+  const amount=(plan.price_cents/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+  const months=plan.duration_months;
+  return months ? `${amount} pelo ciclo completo de ${months} ${months===1?'mês':'meses'}` : amount;
 }
 function catalog(plans) {
-  return plans.map(plan=>`• ${plan.name}: ${(plan.price_cents/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'})}`).join('\n');
+  return plans.map(plan=>`• ${plan.name}: ${growthPlanOffer(plan)}`).join('\n');
 }
 function acquisitionUrl(base,plan) {
   try {const url=new URL('/captacao',base);if(PLAN_CODES.has(plan))url.searchParams.set('plan',plan);
@@ -91,7 +97,7 @@ export class GrowthAgent {
       {handled:true,profile:{stage:'HUMAN_REQUESTED',step:'COMPLETE'},outcome:'GROWTH_HUMAN_REQUESTED',reply:''});
   }
 
-  async handle({identity,conversationId,messageId,text,contentType='TEXT',intentResult,planCode=null,turn,_attempt=0}) {
+  async handle({identity,conversationId,messageId,text,contentType='TEXT',intentResult,planCode=null,turn,directSale=false,_attempt=0}) {
     if(!await this.isEnabled() || !['TEXT','AUDIO'].includes(contentType) || detectPromptInjection(text))return {handled:false};
     let phone;try {phone=growthPhone(identity);} catch{return {handled:false};}
     const previous=await this.repository.find(phone);
@@ -161,14 +167,16 @@ export class GrowthAgent {
         if(!selected)return {handled:true,outcome:'GROWTH_QUALIFYING',profile:{...patch,step:'PLAN'},
           facts:{plans},reply:`Estes são os planos cadastrados:\n${catalog(plans)}\nQual deles você prefere?`};
         const url=acquisitionUrl(this.publicBaseUrl,selected.code);
+        const contractCommand={monthly:'MENSAL',quarterly:'TRIMESTRAL',semiannual:'SEMESTRAL',annual:'ANUAL'}[selected.code];
         return {handled:true,outcome:'GROWTH_QUALIFIED',profile:{...patch,stage:'QUALIFIED',step:'COMPLETE',desired_plan:selected.code},facts:{plans},
-          reply:url ? `Você escolheu ${selected.name}, por ${(selected.price_cents/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'})}. Para preencher seus dados e conferir as condições no checkout seguro, acesse:\n${url}\nSeu acesso depende da confirmação e da preparação do cadastro.` :
-            `Você escolheu ${selected.name}, por ${(selected.price_cents/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'})}. A página de contratação está indisponível agora. Envie ATENDENTE para a equipe continuar.`};
+          reply:directSale ? `Você escolheu ${selected.name}, por ${growthPlanOffer(selected)}. Para conferir a proposta e preparar o pagamento por este WhatsApp, envie CONTRATAR ${contractCommand}. Você revisa a proposta antes de confirmar. Nenhuma cobrança ou assinatura foi criada nesta escolha.` :
+            url ? `Você escolheu ${selected.name}, por ${growthPlanOffer(selected)}. Para preencher seus dados e conferir as condições no checkout seguro, acesse:\n${url}\nSeu acesso depende da confirmação e da preparação do cadastro.` :
+            `Você escolheu ${selected.name}, por ${growthPlanOffer(selected)}. A página de contratação está indisponível agora. Envie ATENDENTE para a equipe continuar.`};
       }
       return {handled:false};
     });} catch(error) {
       if(error?.code==='GROWTH_PROFILE_CHANGED' && _attempt<2)return this.handle({identity,conversationId,messageId,
-        text,contentType,intentResult,planCode,turn,_attempt:_attempt+1});
+        text,contentType,intentResult,planCode,turn,directSale,_attempt:_attempt+1});
       throw error;
     }
   }

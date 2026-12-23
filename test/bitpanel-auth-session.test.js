@@ -15,13 +15,14 @@ function fixture({ unauthenticated = false, loginFormOnList = false, delayedLogi
       url.endsWith('/list') && unauthenticated ? 'https://bitpanel.vip/login' : url; },
     waitForURL: async predicate => { if (!predicate(new URL(currentUrl))) throw Error('not authenticated'); },
     locator: selector => {
+      if (selector.includes("input[name='cf-turnstile-response']")) return { count: async () => captcha ? 1 : 0 };
       if (selector === 'table tbody') return { waitFor: async () => {
         calls.tableProofs++; if (delayedLogin) currentUrl = 'https://bitpanel.vip/login';
         if (!table || delayedLogin) throw Error('table unavailable');
       } };
       assert.ok(Object.values(BITPANEL_LOGIN_SELECTORS).includes(selector));
       const visible = () => formVisible() && !(captcha && selector === BITPANEL_LOGIN_SELECTORS.submit);
-      const field = { isVisible: async () => visible(), fill: async () => { calls.fills.push(selector); },
+      const field = { isVisible: async () => visible(), isEnabled: async () => true, fill: async () => { calls.fills.push(selector); },
         click: async () => { calls.submits++; submitted = true; currentUrl = 'https://bitpanel.vip/list'; } };
       return { count: async () => visible() ? 1 : 0, nth: () => field };
     }

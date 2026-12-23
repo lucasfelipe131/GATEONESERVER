@@ -133,8 +133,12 @@ test('rotas financeiras e destrutivas exigem step-up', async () => {
 
 test('painel solicita step-up e repete a ação sem armazenar a senha', async () => {
   const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const client = source.slice(source.indexOf('async function api('), source.indexOf('\nfunction toast('));
   assert.match(source, /body\.code === 'STEP_UP_REQUIRED'/);
   assert.match(source, /\/api\/auth\/step-up/);
   assert.match(source, /capability: body\.capability/);
+  assert.match(source, /await stepUp\.requestPassword\(\)/);
+  assert.match(source, /stepUpRetry: false/);
+  assert.doesNotMatch(client, /window\.(?:prompt|confirm)\(/);
   assert.doesNotMatch(source, /state\.(?:password|adminPassword|stepUpPassword)/);
 });

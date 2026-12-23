@@ -60,6 +60,29 @@ test('claim e recuperação revalidam política e razão financeira no banco sem
       await assert.rejects(claimRenewalExecution(f.db,f.input),/RENEWAL_RESULT_REQUIRES_REVIEW/);
       assert.equal((await f.db.query("SELECT count(*)::int AS n FROM gate_event_outbox WHERE event_type='renewal.processing'")).rows[0].n,1);
     });
+    await t.test('reserva queued sobrevive à queda antes de queue.add e só pode executar uma vez',async()=>{
+      await f.reset();
+      assert.deepEqual((await recoverPolicyRenewals(f.db,{now:NOW})).renewalIds,[f.renewal]);
+      assert.equal((await f.row()).status,'queued');
+      // Recreate the application repository after a crash before BullMQ.add.
+      const restarted={query:(...args)=>f.db.query(...args),transaction:fn=>f.db.transaction(fn)};
+      assert.deepEqual((await recoverPolicyRenewals(restarted,{now:NOW})).renewalIds,[f.renewal]);
+      assert.equal((await f.row()).attempts,0);
+      const claimed=await claimRenewalExecution(restarted,f.input);
+      assert.equal(claimed.claimed,true);assert.equal(claimed.automatic,true);
+      assert.deepEqual((await recoverPolicyRenewals(restarted,{now:NOW})).renewalIds,[]);
+      await assert.rejects(claimRenewalExecution(restarted,f.input),/RENEWAL_RESULT_REQUIRES_REVIEW/);
+    });
+    await t.test('duas entregas concorrentes com IDs de fila diferentes reservam só uma execução',async()=>{
+      await f.reset();
+      const results=await Promise.allSettled([
+        claimRenewalExecution(f.db,{...f.input,correlationId:randomUUID()}),
+        claimRenewalExecution(f.db,{...f.input,correlationId:randomUUID()})
+      ]);
+      assert.equal(results.filter(result=>result.status==='fulfilled'&&result.value.claimed).length,1);
+      assert.equal(results.filter(result=>result.status==='rejected'&&result.reason.code==='RENEWAL_RESULT_REQUIRES_REVIEW').length,1);
+      assert.equal((await f.row()).attempts,1);
+    });
     await t.test('recuperação só coloca elegível na fila e claim relê política revogada depois',async()=>{
       await f.reset();
       const result=await recoverPolicyRenewals(f.db,{now:NOW});assert.deepEqual(result.renewalIds,[f.renewal]);

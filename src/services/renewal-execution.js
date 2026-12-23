@@ -81,7 +81,8 @@ async function reloadVerifiedPayment(client,row) {
     payment_status:payment?.status,paid_amount:payment?.amount_cents,payer_customer:payment?.customer_id,
     payer_subscription:payment?.subscription_id,payment_provider:payment?.provider,payment_currency:payment?.currency,
     external_payment_id:payment?.external_payment_id,confirmed_at:payment?.confirmed_at,
-    reconciliation_status:payment?.reconciliation_status,review_reason:payment?.review_reason,provider_payload:payment?.provider_payload});
+    reconciliation_status:payment?.reconciliation_status,review_reason:payment?.review_reason,provider_payload:payment?.provider_payload,
+    provider_observed_at:payment?.provider_observed_at});
   if(row.charge_status!=='paid'||row.payment_status!=='CONFIRMED'||row.amount_cents!==row.paid_amount||
     row.customer_id!==row.payer_customer||row.subscription_id!==row.payer_subscription||row.charge_id!==row.payment_charge_id)
     throw fail('VERIFIED_PAYMENT_REQUIRED');
@@ -156,7 +157,52 @@ export async function verifyRenewalExecutionBinding(db,input,{client=null,now=ne
   return client?verify(client):db.transaction(verify);
 }
 
-// Recovery only marks newly paid, eligible renewals as queued. The claim above
+// Initial access has no verified provider list yet. Recheck the reservation
+// and the observed payment before creating access and before saving credentials.
+export async function verifyProvisioningExecutionBinding(db,input,{client=null,now=new Date()}={}) {
+  if(!uuid(input?.renewalId)||!uuid(input?.correlationId)||!uuid(input?.customerId)||!uuid(input?.subscriptionId)||
+      !uuid(input?.paymentId)||!uuid(input?.chargeId)||typeof input.planCode!=='string'||!input.planCode||
+      !Number.isSafeInteger(input.amountCents)||input.amountCents<=0||!Number.isSafeInteger(input.durationMonths)||input.durationMonths<=0||
+      typeof input.username!=='string'||!input.username.trim()||input.username.trim()!==input.username||
+      input.username.length>120||/[\r\n\x00]/.test(input.username))throw fail('PROVISIONING_BINDING_INVALID');
+  const verify=async connection=>{
+    const runtime=await lockedRuntime(connection);
+    if(runtime.paused)throw fail('AUTOMATIONS_PAUSED');
+    if(!runtime.automaticLive)throw fail('PROVISIONING_LIVE_MODE_REQUIRED');
+    const row=(await connection.query(`${executionRows} WHERE r.id=$1 FOR UPDATE OF r,ch,s,c,p`,[input.renewalId])).rows[0];
+    if(!row||row.status!=='running'||row.core_status!=='PROCESSING'||row.attempts!==1||row.completed_at||row.after_expiry||
+        !row.approved_at||row.correlation_id!==input.correlationId)throw fail('PROVISIONING_RESULT_REQUIRES_REVIEW');
+    if(row.customer_id!==input.customerId||row.subscription_id!==input.subscriptionId||row.charge_id!==input.chargeId||
+        row.payment_id!==input.paymentId||row.plan_code!==input.planCode||row.amount_cents!==input.amountCents||
+        row.duration_months!==input.durationMonths||
+        row.bitpanel_reference!==input.username||row.bitpanel_list_id||
+        input.currentExpiry!==undefined&&row.current_expiry!==input.currentExpiry)
+      throw fail('PROVISIONING_BINDING_CHANGED');
+    await reloadVerifiedPayment(connection,row);
+    const observed=new Date(row.provider_observed_at),confirmed=new Date(row.confirmed_at),approved=new Date(row.provider_payload?.date_approved);
+    if(row.payment_provider!=='mercadopago'||row.payment_currency!=='BRL'||row.reconciliation_status!=='MATCHED'||row.review_reason||
+        !/^\d{1,32}$/.test(String(row.external_payment_id||''))||row.provider_payload?.live_mode!==true||
+        row.provider_payload?.status!=='approved'||!row.provider_observed_at||!row.confirmed_at||!row.provider_payload?.date_approved||
+        ![observed,confirmed,approved].every(value=>Number.isFinite(+value)&&+value<=+now)||approved>confirmed||approved>observed)
+      throw fail('PROVISIONING_PROVIDER_PAYMENT_REQUIRED');
+    if(!Number.isSafeInteger(row.amount_cents)||row.amount_cents<=0||row.amount_cents!==row.plan_price_cents||
+        row.requested_extension_months!==row.duration_months)throw fail('PROVISIONING_PLAN_CHANGED');
+    const listId=input.providerListId;
+    if(listId!==undefined&&(typeof listId!=='string'||!/^[1-9]\d{0,19}$/.test(listId)))throw fail('PROVISIONING_BINDING_INVALID');
+    const conflict=(await connection.query(`SELECT EXISTS(
+      SELECT 1 FROM customers c WHERE c.id<>$1 AND lower(trim(c.bitpanel_reference))=lower(trim($2))
+      UNION ALL SELECT 1 FROM subscriptions s WHERE s.customer_id<>$1 AND $3::text IS NOT NULL
+        AND trim(s.bitpanel_list_id) ~ '^[0-9]{1,20}$' AND ltrim(trim(s.bitpanel_list_id),'0')=$3
+      UNION ALL SELECT 1 FROM subscriptions s WHERE s.customer_id=$1 AND s.id<>$4 AND s.status<>'cancelled'
+      ) AS conflict`,[input.customerId,input.username,listId??null,input.subscriptionId])).rows[0]?.conflict;
+    if(conflict!==false)throw fail('PROVISIONING_BINDING_CONFLICT');
+    return{verified:true};
+  };
+  return client?verify(client):db.transaction(verify);
+}
+
+// Recovery requeues both new work and a reservation lost before queue.add.
+// The claim above
 // reads policy and ledger again; queue messages cannot grant authorization.
 export async function recoverPolicyRenewals(db,{limit=100,now=new Date()}={}) {
   const boundedLimit=Math.max(1,Math.min(Number.isSafeInteger(limit)?limit:100,100));
@@ -165,13 +211,13 @@ export async function recoverPolicyRenewals(db,{limit=100,now=new Date()}={}) {
     const runtime=await lockedRuntime(client);
     if(policy?.enabled!==true||runtime.paused||!runtime.automaticLive) return {renewalIds:[],skipped:true};
     const rows=(await client.query(`${executionRows}
-      WHERE r.status='awaiting_approval' AND r.approved_at IS NULL AND r.attempts=0 AND r.core_status='READY'
+      WHERE r.status IN ('awaiting_approval','queued') AND r.approved_at IS NULL AND r.attempts=0 AND r.core_status='READY'
       AND ch.status='paid' ORDER BY r.created_at LIMIT $1 FOR UPDATE OF r SKIP LOCKED`,[boundedLimit])).rows;
     const renewalIds=[];
     for(const row of rows) {
       if(!(await automaticFor(client,policy,row,now)).allowed) continue;
       const updated=await client.query(`UPDATE renewal_jobs SET status='queued',error=NULL,updated_at=now()
-        WHERE id=$1 AND status='awaiting_approval' AND approved_at IS NULL AND attempts=0 AND core_status='READY' RETURNING id`,[row.id]);
+        WHERE id=$1 AND status IN ('awaiting_approval','queued') AND approved_at IS NULL AND attempts=0 AND core_status='READY' RETURNING id`,[row.id]);
       if(updated.rows[0]) renewalIds.push(updated.rows[0].id);
     }
     return {renewalIds,skipped:false};

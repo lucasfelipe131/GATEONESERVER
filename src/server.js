@@ -47,6 +47,7 @@ import {
 } from './security.js';
 import { scanBilling, markPaymentApproved } from './services/billing.js';
 import { createBillingAutomation } from './services/live-billing.js';
+import { readBitPanelWatchState } from './services/bitpanel-watch.js';
 import { reconcileMercadoPagoPayment } from './services/mercadopago-reconciliation.js';
 import {
   getCustomerContext,
@@ -69,10 +70,13 @@ import { processGateConversation } from './services/conversation-runtime.js';
 import { handleAgentInboundMessage } from './services/whatsapp-agent-inbound.js';
 import { PgGrowthRepository } from './services/growth-repository.js';
 import { InstagramPublishing } from './services/instagram-publishing.js';
+import { InstagramInsights } from './services/instagram-insights.js';
 import { SocialContentAgent } from './services/social-content-agent.js';
 import { automationOverview } from './services/automation-overview.js';
 import { registerAutomationRoutes } from './automation-routes.js';
 import { registerInstagramRoutes } from './instagram-routes.js';
+import { registerInstagramTokenStatusRoute } from './instagram-token-status-routes.js';
+import { registerWhatsAppConnectionRoutes } from './whatsapp-connection-routes.js';
 import { registerPublicCatalogRoutes, assertPublicLeadIsNew, assertReviewedPublicPlan } from './public-catalog-routes.js';
 import { PgCommandCenter, registerCommandCenter } from './services/command-center.js';
 import { PgConversationAgentRepository } from './services/conversation-operations.js';
@@ -139,6 +143,7 @@ const app = Fastify({
       '*.token',
       '*.portalUrl',
       '*.OPENAI_API_KEY',
+      '*.GATE_ONE_WHATSAPP_ADMIN_TOKEN',
       '*.pix_copy_paste'
     ]
   },
@@ -184,6 +189,12 @@ function parse(schema, value) {
 }
 
 function safeBitPanelSyncError(error) {
+  if (error?.code === 'BITPANEL_READ_REAUTH_REQUIRED') {
+    return 'O BitPanel exige uma nova autenticação. Entre no BitPanel, conclua a verificação humana quando solicitada e atualize a sessão protegida do GATE antes de retomar a automação.';
+  }
+  if (error?.code === 'BITPANEL_LAYOUT_UNSUPPORTED') {
+    return 'O BitPanel abriu um layout diferente do integrado ao GATE. É necessário validar o novo mapeamento de clientes e renovações antes de ativar a automação.';
+  }
   const message = String(error?.message || '');
   const knownMessages = [
     'Credenciais ou sessão autenticada do BitPanel não configuradas.',
@@ -316,7 +327,14 @@ registerInstagramRoutes(app, {
   instagram:Object.fromEntries(['list','create','updateDraft','preview','approve','cancel','reconcile'].map(method=>[
     method,async(...args)=>(await instagramRuntime())[method](...args)
   ])),
-  contentAgent:{suggest:async input=>new SocialContentAgent({db,config:await getRuntimeConfig(db,config)}).suggest(input)}
+  contentAgent:{suggest:async input=>new SocialContentAgent({db,config:await getRuntimeConfig(db,config)}).suggest(input)},
+  insights:Object.fromEntries(['list','sync','recommend'].map(method=>[
+    method,async(...args)=>new InstagramInsights({db,config:await getRuntimeConfig(db,config)})[method](...args)
+  ]))
+});
+
+registerWhatsAppConnectionRoutes(app, {
+  protect, getConfig: () => getRuntimeConfig(db, config)
 });
 
 // Phase 06 has no activation path in production or mutable staging.
@@ -2655,6 +2673,10 @@ app.get('/api/admin/settings', { preHandler: protect(CAPABILITIES.SETTINGS_READ)
       openai: status.configured.openai
     },
     mercadoPago,
+    bitpanelWatch: {
+      enabled: config.BITPANEL_WATCH_ENABLED === true,
+      state: await readBitPanelWatchState(db)
+    },
     instagramConfig:{accountId:status.runtime.INSTAGRAM_ACCOUNT_ID || '',loginType:status.runtime.INSTAGRAM_LOGIN_TYPE || 'instagram',
       graphVersion:status.runtime.INSTAGRAM_GRAPH_VERSION || 'v27.0',mediaAllowedHosts:status.runtime.INSTAGRAM_MEDIA_ALLOWED_HOSTS || ''}
   };
@@ -2755,8 +2777,8 @@ app.put('/api/admin/settings', {
     throw error;
   }
   if(body.bitpanel_mode==='live'||body.renewal_requires_approval===false) {
-    try {await testBitPanelConnection(runtimeConfig);} catch {
-      throw Object.assign(new Error('O BitPanel não confirmou o acesso. Atualize a sessão autenticada antes de ativar a renovação real.'),{statusCode:409});
+    try {await testBitPanelConnection(runtimeConfig);} catch (error) {
+      throw Object.assign(new Error(safeBitPanelSyncError(error)),{statusCode:409});
     }
   }
   for (const [key, value] of Object.entries(body)) {
@@ -2867,6 +2889,8 @@ app.post('/api/admin/integrations/:provider/test', {
   }
   return { ok: true, message: 'WhatsApp Cloud API conectado.' };
 });
+
+registerInstagramTokenStatusRoute(app, { protect, getConfig: () => getRuntimeConfig(db, config) });
 
 app.get('/api/admin/ai/history', { preHandler: protect(CAPABILITIES.AI_ADMIN_USE) }, async (request) => {
   const result = await db.query(

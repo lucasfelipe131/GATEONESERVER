@@ -17,6 +17,8 @@ import { SupportOperations } from './support-operations.js';
 import { PgSupportRepository, localSupportEnabled } from './support-repository.js';
 import { GrowthAgent, qualifyLeadSemantically } from './growth-agent.js';
 import { PgGrowthRepository } from './growth-repository.js';
+import { LiveBillingAutomation } from './live-billing.js';
+import { WhatsAppSale } from './whatsapp-sale.js';
 import { normalizePhone } from '../security.js';
 
 function silentTurn(input, outcome, turn = {}) {
@@ -173,6 +175,8 @@ export async function processGateConversation({ db, config, billingAutomation, l
   const aiEnabled = await getSetting(db, 'ai_whatsapp_enabled', config.AI_WHATSAPP_ENABLED);
   const agent = new GateConversationAgent({
     repository, registry,
+    saleAgent: growthEnabled && billingAutomation instanceof LiveBillingAutomation
+      ? new WhatsAppSale({db,billingAutomation}) : null,
     supportAgent: supportOperations ? new SupportAgent() : new GuidedSupportAgent(),
     growthAgent: new GrowthAgent({
       repository: new PgGrowthRepository(db), publicBaseUrl: runtime.PUBLIC_BASE_URL,
@@ -188,6 +192,8 @@ export async function processGateConversation({ db, config, billingAutomation, l
     logger
   });
   const result = await agent.process(input);
+  if (growthEnabled && result.suppress_reply && ['GLOBAL_PAUSE','GROWTH_OPTED_OUT_SILENT'].includes(result.outcome))
+    return silentTurn(input,result.outcome,result);
   // A tool or optional model call may outlive the initial pause check. Existing
   // financial executors keep their own submit checks; no late reply escapes.
   if (growthEnabled && await paused()) {

@@ -76,7 +76,7 @@ function createMigrationDb({ tables = [], applied = [], migrationTable = false }
 
 test('carrega baseline e migrations em ordem com checksum estável', async () => {
   const migrations = await loadMigrations();
-  assert.deepEqual(migrations.map((item) => item.version), ['0000', '0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012']);
+  assert.deepEqual(migrations.map((item) => item.version), ['0000', '0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013']);
   assert.equal(migrations[0].name, '0000_baseline.sql');
   assert.equal(migrations[1].name, '0001_session_step_up.sql');
   assert.equal(migrations[2].name, '0002_gate_core_contracts.sql');
@@ -234,10 +234,11 @@ test('migration do zero aplica baseline e mudanças uma única vez', async () =>
     '0009_customer_access_sync.sql',
     '0010_whatsapp_campaigns.sql',
     '0011_ai_growth_agents.sql',
-    '0012_instagram_publishing.sql'
+    '0012_instagram_publishing.sql',
+    '0013_instagram_insights.sql'
   ]);
   assert.deepEqual(second.executed, []);
-  assert.deepEqual(db.state.applied.map((item) => item.version), ['0000', '0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012']);
+  assert.deepEqual(db.state.applied.map((item) => item.version), ['0000', '0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013']);
   assert.equal((await migrationStatus(db)).ready, true);
   assert.equal((await verifyMigrations(db)).ready, true);
 });
@@ -269,9 +270,10 @@ test('adoção compatível registra baseline sem reexecutá-lo e aplica apenas p
     '0009_customer_access_sync.sql',
     '0010_whatsapp_campaigns.sql',
     '0011_ai_growth_agents.sql',
-    '0012_instagram_publishing.sql'
+    '0012_instagram_publishing.sql',
+    '0013_instagram_insights.sql'
   ]);
-  assert.deepEqual(db.state.applied.map((item) => item.version), ['0000', '0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012']);
+  assert.deepEqual(db.state.applied.map((item) => item.version), ['0000', '0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013']);
 });
 
 test('adoção recusa baseline incompleto e checksum divergente', async () => {

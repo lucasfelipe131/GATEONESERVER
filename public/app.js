@@ -3,6 +3,8 @@ import { createNavigation } from './navigation.js';
 import { createCampaigns } from './campaigns.js';
 import { createAutomation } from './automation.js';
 import { createInstagram } from './instagram.js';
+import { createWhatsAppConnection } from './whatsapp-connection.js';
+import { createStepUp } from './step-up.js';
 
 const state = {
   user: null,
@@ -29,6 +31,10 @@ const dateTime = (value) =>
 const escapeHtml = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[character]);
 
+const stepUp = createStepUp({ document });
+let stepUpAuthenticationPending = false;
+let stepUpSessionVersion = 0;
+
 async function api(path, options = {}) {
   const { stepUpRetry = true, ...fetchOptions } = options;
   const headers = { ...(fetchOptions.headers || {}) };
@@ -48,14 +54,31 @@ async function api(path, options = {}) {
     stepUpRetry &&
     path !== '/api/auth/step-up'
   ) {
-    const password = window.prompt('Confirme sua senha para concluir esta operação crítica:');
-    if (!password) throw new Error('Operação cancelada: confirmação de segurança necessária.');
-    await api('/api/auth/step-up', {
-      method: 'POST',
-      body: JSON.stringify({ password, capability: body.capability }),
-      stepUpRetry: false
+    if (stepUpAuthenticationPending) throw Object.assign(new Error('Já existe uma confirmação de segurança em andamento.'), {
+      code: 'STEP_UP_BUSY'
     });
-    return api(path, { ...options, stepUpRetry: false });
+    stepUpAuthenticationPending = true;
+    const sessionVersion = stepUpSessionVersion;
+    let password;
+    try {
+      password = await stepUp.requestPassword();
+      if (sessionVersion !== stepUpSessionVersion) throw new Error('Operação cancelada: a sessão foi encerrada.');
+      try {
+        await api('/api/auth/step-up', {
+          method: 'POST',
+          body: JSON.stringify({ password, capability: body.capability }),
+          stepUpRetry: false
+        });
+      } finally {
+        password = undefined;
+      }
+      if (sessionVersion !== stepUpSessionVersion) throw new Error('Operação cancelada: a sessão foi encerrada.');
+      return await api(path, { ...options, stepUpRetry: false });
+    } finally {
+      password = undefined;
+      stepUp.cancel();
+      stepUpAuthenticationPending = false;
+    }
   }
   if (!response.ok) throw Object.assign(new Error(body.error || body.message || 'Não foi possível concluir.'), {code: body.code});
   return body;
@@ -70,8 +93,12 @@ function toast(message, type = '') {
 }
 
 function showLogin() {
+  stepUpSessionVersion += 1;
+  stepUp.cancel();
+  whatsappConnection.leave();
   $('#loginShell').classList.remove('hidden');
   $('#appShell').classList.add('hidden');
+  resetInstagramTokenStatus();
 }
 
 function showApp() {
@@ -82,6 +109,8 @@ function showApp() {
   campaigns.updateAccess();
   automation.updateAccess();
   instagram.updateAccess();
+  whatsappConnection.updateAccess();
+  updateInstagramTokenStatusAccess();
 }
 
 const titles = {
@@ -111,13 +140,15 @@ const campaigns = createCampaigns({
   canManage: () => hasCampaignCapability('campaign.manage')
 });
 
-const automation = createAutomation({api,toast,canRead:()=>hasCampaignCapability('automation.read'),canManage:()=>hasCampaignCapability('automation.manage')});
+const automation = createAutomation({api,toast,navigate,canRead:()=>hasCampaignCapability('automation.read'),canManage:()=>hasCampaignCapability('automation.manage')});
 const instagram = createInstagram({api,toast,canRead:()=>hasCampaignCapability('social.read'),canManage:()=>hasCampaignCapability('social.manage')});
+const whatsappConnection = createWhatsAppConnection({api,canManage:()=>state.user?.role==='admin' && hasCampaignCapability('integration.manage')});
 
 async function navigate(page) {
   if (page === 'agents' && !hasCampaignCapability('automation.read')) return;
   if (page === 'instagram' && !hasCampaignCapability('social.read')) return;
   if (page === 'campaigns' && !hasCampaignCapability('campaign.read')) return;
+  if (page !== 'settings') whatsappConnection.leave();
   $$('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.page === page));
   $$('.page').forEach((panel) => panel.classList.toggle('active', panel.dataset.pagePanel === page));
   $('#pageEyebrow').textContent = titles[page][0];
@@ -380,9 +411,9 @@ function automationReadiness(settingsResult) {
     },
     {
       ready: settings.bitpanel_mode === 'live' && Boolean(integrations.bitpanel),
-      label: 'BitPanel conectado',
+      label: 'BitPanel em modo real',
       note: settings.bitpanel_mode === 'live' && integrations.bitpanel
-        ? 'Cadastro e renovação estão no modo real.'
+        ? 'Modo real configurado. Cada operação ainda depende do vínculo e do resultado verificados no BitPanel.'
         : 'Teste a conexão e ative o modo real.'
     },
     {
@@ -722,6 +753,140 @@ async function loadLeads() {
     : '<tr><td colspan="5"><div class="empty">Nenhum lead captado ainda.</div></td></tr>';
 }
 
+let instagramTokenStatusRequest = 0;
+let instagramTokenStatusChecking = false;
+
+function canCheckInstagramTokenStatus() {
+  return state.user?.role === 'admin' && hasCampaignCapability('integration.manage') &&
+    !$('#appShell').classList.contains('hidden');
+}
+
+function updateInstagramTokenStatusAccess() {
+  const button = $('#instagramTokenCheck');
+  button.hidden = !canCheckInstagramTokenStatus();
+  button.disabled = instagramTokenStatusChecking || !canCheckInstagramTokenStatus();
+}
+
+function resetInstagramTokenStatus() {
+  instagramTokenStatusRequest += 1;
+  instagramTokenStatusChecking = false;
+  const status = $('#instagramTokenStatus');
+  status.dataset.state = 'idle';
+  status.textContent = 'Confira a validade do token salvo no GATE. Esta consulta preserva os campos ainda não salvos.';
+  updateInstagramTokenStatusAccess();
+}
+
+function instagramTokenStatusDateTime(value) {
+  if (typeof value !== 'string' || !value) return null;
+  const instant = new Date(value);
+  if (!Number.isFinite(instant.getTime())) return null;
+  return new Intl.DateTimeFormat('pt-BR', {
+    timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short'
+  }).format(instant);
+}
+
+function renderInstagramTokenStatus(result) {
+  const status = $('#instagramTokenStatus');
+  const unavailable = {
+    NOT_CONFIGURED: 'Salve a conexão do Instagram antes de conferir a validade do token.',
+    APP_ID_REQUIRED: 'Configure o app Meta da integração no GATE para conferir a validade.',
+    LOGIN_TYPE_UNSUPPORTED: 'A conferência de validade não está disponível para esta modalidade de conexão.',
+    CONFIG_INVALID: 'Revise a configuração da integração do Instagram para conferir a validade.',
+    PROVIDER_DENIED: 'A Meta recusou a consulta de validade com as credenciais disponíveis. A data não foi confirmada.',
+    PROVIDER_RATE_LIMITED: 'A Meta limitou as consultas. Aguarde antes de tentar novamente.',
+    PROVIDER_UNAVAILABLE: 'Não foi possível obter a validade na Meta nesta conferência. Tente novamente mais tarde.',
+    PROVIDER_RESPONSE_INVALID: 'Não foi possível confirmar os dados de validade retornados pela Meta.',
+    APP_MISMATCH: 'O token pertence a outro app da Meta. Revise o token e o app configurados no GATE.',
+    ACCOUNT_MISMATCH: 'A conta do token não corresponde à conta do Instagram configurada. Revise a integração.'
+  };
+  const verified = result?.availability === 'verified' && typeof result.isValid === 'boolean';
+  const parts = [];
+  status.dataset.state = verified ? result.isValid ? 'verified' : 'invalid' : 'unavailable';
+  if (!verified) {
+    parts.push(Object.hasOwn(unavailable, result?.reason) ? unavailable[result.reason] :
+      'Não foi possível conferir a validade do token agora.');
+  } else {
+    parts.push(result.isValid ? 'Token válido nesta conferência.' :
+      result.reason === 'EXPIRED' ? 'O token expirou. Atualize a conexão do Instagram.' :
+      result.reason === 'DATA_ACCESS_EXPIRED' ? 'O acesso aos dados expirou. Atualize a conexão do Instagram.' :
+      'O token está inválido. Atualize a conexão do Instagram.');
+    const expiresAt = instagramTokenStatusDateTime(result.expiresAt);
+    if (result.expiryKind === 'timestamp' && expiresAt) parts.push(`Expira em ${expiresAt}.`);
+    else if (result.expiryKind === 'none') parts.push('Sem expiração por tempo informada pela Meta.');
+    else parts.push('A Meta não informou uma data de expiração confirmada.');
+    const dataAccessExpiresAt = instagramTokenStatusDateTime(result.dataAccessExpiresAt);
+    if (dataAccessExpiresAt) parts.push(`Acesso aos dados até ${dataAccessExpiresAt}.`);
+    if (typeof result.appId === 'string' && /^[1-9]\d{0,30}$/.test(result.appId)) {
+      parts.push(`App Meta: ${result.appId}.`);
+    }
+  }
+  const checkedAt = instagramTokenStatusDateTime(result?.checkedAt);
+  if (checkedAt) parts.push(`Conferência em ${checkedAt}. Horários de Brasília (America/Sao_Paulo).`);
+  parts.push('O acesso pode terminar antes da data informada se houver revogação.');
+  status.textContent = parts.join(' ');
+}
+
+async function checkInstagramTokenStatus() {
+  if (!canCheckInstagramTokenStatus() || instagramTokenStatusChecking) return;
+  const requestId = ++instagramTokenStatusRequest;
+  instagramTokenStatusChecking = true;
+  updateInstagramTokenStatusAccess();
+  const status = $('#instagramTokenStatus');
+  status.dataset.state = 'checking';
+  status.textContent = 'Conferindo a validade do token salvo no GATE…';
+  try {
+    const result = await api('/api/admin/integrations/instagram/token-status', {
+      method: 'POST', body: JSON.stringify({})
+    });
+    if (requestId === instagramTokenStatusRequest) renderInstagramTokenStatus(result);
+  } catch (error) {
+    if (requestId === instagramTokenStatusRequest) {
+      status.dataset.state = 'unavailable';
+      status.textContent = ['RATE_LIMITED', 'FST_ERR_RATE_LIMIT'].includes(error?.code)
+        ? 'O limite de consultas foi atingido. Aguarde antes de conferir novamente.'
+        : 'Não foi possível conferir a validade do token agora. A consulta não alterou a integração salva.';
+    }
+  } finally {
+    if (requestId === instagramTokenStatusRequest) {
+      instagramTokenStatusChecking = false;
+      updateInstagramTokenStatusAccess();
+    }
+  }
+}
+
+$('#instagramTokenCheck').addEventListener('click', checkInstagramTokenStatus);
+
+function bitPanelWatchMessage(watch) {
+  const enabled = watch?.enabled === true;
+  const observation = watch?.state;
+  const messages = {
+    SESSION_REQUIRED: 'Atualize a sessão autenticada do BitPanel para permitir as consultas no servidor.',
+    UNAVAILABLE: 'O servidor não conseguiu conferir os chamados e a API nesta consulta.',
+    API_DISABLED: 'Consulta concluída no servidor. A API do BitPanel continua desativada.',
+    REPLY_RECEIVED: 'Há resposta em um dos chamados do BitPanel. A orientação precisa ser analisada para continuar a integração.',
+    API_ACCESS_CHANGED_UNVERIFIED: 'O acesso à API mudou. A liberação precisa ser validada antes de continuar a integração.'
+  };
+  const message = Object.hasOwn(messages, observation?.status)
+    ? messages[observation.status] : messages.UNAVAILABLE;
+  let text = !enabled
+    ? 'Acompanhamento no servidor: desativado.'
+    : !observation
+      ? 'Acompanhamento no servidor configurado. Aguardando a primeira consulta.'
+      : `Acompanhamento no servidor: ${message}`;
+  const checkedAt = observation?.checkedAt;
+  if (typeof checkedAt === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(checkedAt) && Number.isFinite(Date.parse(checkedAt))) {
+    text += ` Última consulta: ${new Intl.DateTimeFormat('pt-BR', {
+      dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo'
+    }).format(new Date(checkedAt))} (Brasília).`;
+  }
+  return `${text} A ativação de cadastros e renovações é validada separadamente.`;
+}
+
+function renderBitPanelWatch(watch) {
+  const element = $('#bitpanelWatchStatus');
+  if (element) element.textContent = bitPanelWatchMessage(watch);
+}
+
 async function loadSettings() {
   const result = await api('/api/admin/settings');
   state.settings = result;
@@ -745,8 +910,11 @@ async function loadSettings() {
   $('#bitpanelSessionStatus').textContent = result.integrations.bitpanelSession
     ? 'Sessão autenticada protegida e pronta para teste.'
     : 'Nenhuma sessão autenticada importada. Gere o arquivo no computador onde você acessa o BitPanel.';
+  renderBitPanelWatch(result.bitpanelWatch);
   renderAutomationReadiness('#automationReadinessSettings', result);
   updateSafety(settings.global_pause);
+  updateInstagramTokenStatusAccess();
+  if ($('[data-page-panel="settings"]').classList.contains('active') && !$('#appShell').classList.contains('hidden')) await whatsappConnection.load();
 }
 
 $('#loginForm').addEventListener('submit', async (event) => {
@@ -1174,6 +1342,7 @@ $$('.integration-form').forEach((form) => {
         body: JSON.stringify(values)
       });
       $$('input[type="password"]', form).forEach((input) => (input.value = ''));
+      if (form.dataset.provider === 'instagram') resetInstagramTokenStatus();
       toast('Credenciais protegidas e salvas.');
       await loadSettings();
     } catch (error) {

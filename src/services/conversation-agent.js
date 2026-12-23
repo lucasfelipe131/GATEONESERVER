@@ -45,6 +45,32 @@ function statusFromToolError(error) {
   return 'TOOL_FAILED';
 }
 
+function salePhone(identity) {
+  const value=typeof identity?.value==='string' ? identity.value.trim() : '';
+  return ['WHATSAPP','PHONE'].includes(String(identity?.type || '').toUpperCase()) &&
+    ['core','whatsapp'].includes(String(identity?.provider || 'core').trim().toLowerCase()) && /^\+?55\d{10,11}$/.test(value)
+    ? value : null;
+}
+
+function normalizedSaleCommand(text) {
+  return String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toUpperCase()
+    .replace(/[.!?]+$/,'').replace(/\s+/g,' ');
+}
+
+function saleCommand(text) {
+  return /^(?:(?:QUERO )?(?:CONTRATAR|ASSINAR)(?: (?:O )?(?:PLANO )?(?:MENSAL|TRIMESTRAL|SEMESTRAL|ANUAL))?|(?:CONFIRMAR|CONSULTAR|CANCELAR) CONTRATACAO)$/.test(normalizedSaleCommand(text));
+}
+
+function saleFacts(result,customerId) {
+  const facts=result.response_facts || {};
+  return {customer_id:customerId,sale_reply:result.response_text,sale_outcome:result.outcome,
+    checkout_url:typeof facts.checkout_url==='string' ? facts.checkout_url : null,
+    amount_cents:Number.isSafeInteger(facts.amount_cents)&&facts.amount_cents>0 ? facts.amount_cents : null,
+    sale:Object.fromEntries(Object.entries(facts).filter(([key])=>[
+      'charge_id','payment_id','plan_code','duration_months','sale_outcome'
+    ].includes(key)))};
+}
+
 function courtesyContinuation(previous, customerId) {
   const states = new Set(['awaiting_login','awaiting_name','awaiting_plan','waiting_payment','renewal',
     'support_device','support_application','support_scope','support_result']);
@@ -69,7 +95,7 @@ function courtesyContinuation(previous, customerId) {
 }
 
 function resultFromStored(stored) {
-  const suppressReply = stored.outcome === 'HANDOFF_PENDING' || stored.outcome === 'GROWTH_OPTED_OUT_SILENT' || Boolean(stored.response_facts?.handoff_id);
+  const suppressReply = ['HANDOFF_PENDING','GROWTH_OPTED_OUT_SILENT','GLOBAL_PAUSE'].includes(stored.outcome) || Boolean(stored.response_facts?.handoff_id);
   return {
     contract: 'GateConversationTurn.v1',
     handled: true,
@@ -88,13 +114,14 @@ function resultFromStored(stored) {
 }
 
 export class GateConversationAgent {
-  constructor({ repository, registry, renewalAgent = new RenewalAgent(), supportAgent = null, growthAgent = null, semanticInterpreter = null, logger = null } = {}) {
+  constructor({ repository, registry, renewalAgent = new RenewalAgent(), supportAgent = null, growthAgent = null, saleAgent = null, semanticInterpreter = null, logger = null } = {}) {
     if (!repository || !registry) throw new Error('GateConversationAgent requer repository e tool registry.');
     this.repository = repository;
     this.registry = registry;
     this.renewalAgent = renewalAgent;
     this.supportAgent = supportAgent;
     this.growthAgent = growthAgent;
+    this.saleAgent = saleAgent;
     this.semanticInterpreter = semanticInterpreter;
     this.logger = logger;
   }
@@ -145,6 +172,7 @@ export class GateConversationAgent {
     let supportEligible = null;
     let recentDecisions = [];
     let courtesyReply = null;
+    let protectedSaleOutcome = null;
 
     try {
       if (intentResult.security_flags.includes('PROMPT_INJECTION')) {
@@ -185,15 +213,48 @@ export class GateConversationAgent {
           }
         }
 
-        let growth = null;
-        const humanPriority = ['HUMAN_REQUEST','COMPLAINT','CANCELLATION_REQUEST'].includes(intentResult.primary_intent);
-        if (this.growthAgent && resolution.status !== 'AMBIGUOUS' &&
+        let growth = null, sale = null;
+        const phone=salePhone(identity);
+        const exactSaleCancel=this.saleAgent && phone && customerId && contentType==='TEXT' && normalizedSaleCommand(text)==='CANCELAR CONTRATACAO';
+        const humanPriority = ['HUMAN_REQUEST','COMPLAINT','CANCELLATION_REQUEST'].includes(intentResult.primary_intent) && !exactSaleCancel;
+        if (this.saleAgent && phone && contentType==='TEXT' && saleCommand(text) && resolution.status!=='AMBIGUOUS' &&
+            !activeHandoff && !courtesyReply && !humanPriority) {
+          const result=await this.saleAgent.handle({phone,text,messageId,contentType});
+          if (result?.handled) {
+            if (typeof result.response_text!=='string' || !result.response_text.trim() || result.response_text.length>4096 ||
+                !/^SALE_[A-Z_]+$/.test(result.outcome || '') ||
+                (result.response_facts!=null && (typeof result.response_facts!=='object' || Array.isArray(result.response_facts))) ||
+                (result.customer_id && customerId && result.customer_id!==customerId))
+              throw Object.assign(new Error('SALE_RESPONSE_INVALID'),{code:'SALE_RESPONSE_INVALID'});
+            sale=result;
+          } else if (['SALE_PAUSED','SALE_OPTED_OUT'].includes(result?.reason)) {
+            protectedSaleOutcome=result.reason==='SALE_PAUSED' ? 'GLOBAL_PAUSE' : 'GROWTH_OPTED_OUT_SILENT';
+          } else if (['SALE_HUMAN_HOLD','SALE_IDENTITY_REVIEW'].includes(result?.reason)) {
+            activeHandoff=await discoveryTurn.execute('requestHumanHandoff',{
+              conversation_id:conversationId,customer_id:customerId,correlation_id:correlationId,
+              reason:result.reason,intent:intentResult,summary:'A contratação aguarda conferência da equipe.',
+              idempotency_key:`${idempotencyKey}:handoff`
+            });
+          } else if (!customerId && saleCommand(text)) {
+            sale={handled:true,customer_id:null,outcome:'SALE_REGISTRATION_REQUIRED',
+              response_text:'Não encontrei um cadastro conferido neste número para preparar uma contratação. Envie ATENDENTE para a equipe orientar seu cadastro. Nenhuma cobrança ou assinatura foi criada.',response_facts:{}};
+          }
+        }
+        if (!sale && !protectedSaleOutcome && this.growthAgent && resolution.status !== 'AMBIGUOUS' &&
             ((!activeHandoff && !courtesyReply && !humanPriority) || this.growthAgent.isOptOut(text)) &&
             (!customerId || await this.growthAgent.isEligibleCustomer(customerId))) {
           growth = await this.growthAgent.handle({identity,conversationId,messageId,text,contentType,
-            intentResult,planCode,turn:discoveryTurn});
+            intentResult,planCode,turn:discoveryTurn,directSale:Boolean(this.saleAgent && phone && customerId)});
         }
-        if (growth?.handled) {
+        if (protectedSaleOutcome) {
+          outcome=protectedSaleOutcome;responseStatus='SAFE_FALLBACK';autonomous=false;
+          proposedAction=null;responseFacts=Object.freeze({});supportEligible=false;
+        } else if (sale) {
+          customerId=sale.customer_id || customerId;
+          responseFacts=mergeResponseFacts(responseFacts,saleFacts(sale,customerId));
+          outcome=sale.outcome;proposedAction='WhatsAppSale';autonomous=false;supportEligible=false;
+          conversationState=sale.outcome==='SALE_CHECKOUT_READY' ? 'waiting_payment' : sale.outcome==='SALE_CANCELLED' ? null : 'sale_offer';
+        } else if (growth?.handled) {
           responseFacts = mergeResponseFacts(responseFacts,{customer_id:customerId,...growth.facts});
           outcome = growth.outcome;
           conversationState = growth.conversationState;
@@ -406,7 +467,7 @@ export class GateConversationAgent {
       if (!conversationState && ['CREATED','PENDING'].includes(responseFacts.payment_status)) conversationState = 'waiting_payment';
       if (!conversationState && ['READY','PROCESSING','VERIFYING','REQUESTED','RETRY_SCHEDULED'].includes(responseFacts.renewal_status)) conversationState = 'renewal';
       responseFacts = mergeResponseFacts(responseFacts,{conversation_state:conversationState});
-      let responseText = outcome === 'CONVERSATION_ACKNOWLEDGED' ? courtesyReply : renderConversationResponse({
+      let responseText = protectedSaleOutcome ? '' : outcome === 'CONVERSATION_ACKNOWLEDGED' ? courtesyReply : renderConversationResponse({
         intent: intentResult.primary_intent,
         facts: responseFacts,
         outcome
@@ -418,7 +479,7 @@ export class GateConversationAgent {
         responseStatus = 'SAFE_FALLBACK';
         outcome = 'RESPONSE_VALIDATION_FALLBACK';
       }
-      const repeated = ['HANDOFF_CREATED','HANDOFF_PENDING','IDENTITY_AMBIGUOUS','IDENTITY_REQUIRED','CONVERSATION_ACKNOWLEDGED'].includes(outcome)
+      const repeated = protectedSaleOutcome || ['HANDOFF_CREATED','HANDOFF_PENDING','IDENTITY_AMBIGUOUS','IDENTITY_REQUIRED','CONVERSATION_ACKNOWLEDGED'].includes(outcome)
         ? {text:responseText,repeated:false} : avoidRepeatedResponse(
         responseText,
         [...(contextSnapshot?.customer360?.conversation?.recent_messages || []),
@@ -432,7 +493,7 @@ export class GateConversationAgent {
       }
 
       const toolCalls = turns.flatMap((turn) => turn.calls);
-      const policyResult = toolCalls.some((call) => call.policy === 'DENY')
+      const policyResult = protectedSaleOutcome || toolCalls.some((call) => call.policy === 'DENY')
         ? 'DENY'
         : toolCalls.some((call) => call.policy === 'REQUIRE_HUMAN')
           ? 'REQUIRE_HUMAN'
@@ -490,7 +551,7 @@ export class GateConversationAgent {
         response_text: responseText,
         outcome,
         conversation_state: conversationState,
-        suppress_reply: outcome === 'HANDOFF_PENDING' || outcome === 'GROWTH_OPTED_OUT_SILENT',
+        suppress_reply: Boolean(protectedSaleOutcome) || outcome === 'HANDOFF_PENDING' || outcome === 'GROWTH_OPTED_OUT_SILENT',
         tool_calls: toolCalls.map((call) => ({
           tool: call.tool,
           status: call.status,

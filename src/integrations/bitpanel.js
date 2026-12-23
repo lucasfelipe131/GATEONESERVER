@@ -94,6 +94,39 @@ async function firstVisible(page, selector) {
   return null;
 }
 
+const BITPANEL_CHALLENGE_SELECTORS = "input[name='cf-turnstile-response'], input[name='g-recaptcha-response'], iframe[src*='challenges.cloudflare.com'], iframe[src*='recaptcha'], [data-sitekey]";
+const humanAuthenticationRequired = () => Object.assign(new Error(
+  'O BitPanel exige autenticação humana. Conclua o login e o CAPTCHA manualmente e importe uma nova sessão autenticada.'
+), { code: 'BITPANEL_READ_REAUTH_REQUIRED' });
+
+async function assertRootEntryDoesNotRequireHuman(page, baseUrl) {
+  assertSupportedBitPanelLayout(page, baseUrl);
+  if (new URL(page.url()).pathname === '/') {
+    try {
+      await page.locator(BITPANEL_LOGIN_SELECTORS.username).first()
+        .waitFor({ state: 'visible', timeout: 5_000 });
+    } catch { /* Recheck the route after bounded hydration/redirect readiness. */ }
+    assertSupportedBitPanelLayout(page, baseUrl);
+    // The observed current login lives at the root. Never try configured
+    // credentials against that new login/CAPTCHA flow.
+    if (new URL(page.url()).pathname === '/') throw humanAuthenticationRequired();
+  }
+}
+
+async function navigateBitPanelEntry(page, url, baseUrl) {
+  // The provider can render a usable page while DOMContentLoaded is still
+  // pending. Readiness is proved by the expected form/table, not by that event.
+  await page.goto(url, { waitUntil: 'commit', timeout: 10_000 });
+  await assertRootEntryDoesNotRequireHuman(page, baseUrl);
+}
+
+async function assertLoginCanBeSubmitted(page, submit) {
+  // Presence is enough, including a hidden Turnstile response control. Its
+  // value is never read and neither a challenge nor a disabled submit is used.
+  if (await page.locator(BITPANEL_CHALLENGE_SELECTORS).count() > 0 ||
+      !await submit.isEnabled()) throw humanAuthenticationRequired();
+}
+
 async function uniqueVisible(candidates) {
   let selected = null;
   for (let index = 0; index < await candidates.count(); index += 1) {
@@ -121,17 +154,31 @@ async function findListSearchField(page) {
   return hydrated;
 }
 
-async function waitForBitPanelListData(page, baseUrl, { afterSearch = false } = {}) {
+function assertSupportedBitPanelLayout(page, baseUrl) {
+  const current = new URL(page.url());
+  if (current.origin !== baseUrl) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
+  // The current /lines layout has no verified ID/owner mapping in this adapter.
+  // Recognizing its route is a diagnostic, never proof of identity or access.
+  if (current.pathname === '/lines') throw readFailure('BITPANEL_LAYOUT_UNSUPPORTED');
+}
+
+async function waitForBitPanelListData(page, baseUrl, { afterSearch = false, waitForNetworkIdle = true } = {}) {
   const assertList = () => {
+    assertSupportedBitPanelLayout(page, baseUrl);
     const current = new URL(page.url());
     if (current.origin !== baseUrl) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
     if (current.pathname.includes('/login')) throw readFailure('BITPANEL_READ_REAUTH_REQUIRED');
     if (page.url() !== `${baseUrl}/list`) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
   };
   if (afterSearch) await page.waitForTimeout(700);
+  assertList();
   // The search asynchronously replaces the table; a visible empty tbody is not data readiness.
-  try { await page.waitForLoadState('networkidle', { timeout: 20_000 }); }
-  catch { assertList(); throw readFailure('BITPANEL_READ_TIMEOUT'); }
+  // Connection diagnostics only inspect headers and do not require every background
+  // request to settle. Searches and financial readers retain their existing wait.
+  if (waitForNetworkIdle) {
+    try { await page.waitForLoadState('networkidle', { timeout: 20_000 }); }
+    catch { assertList(); throw readFailure('BITPANEL_READ_TIMEOUT'); }
+  }
   assertList();
   const headers = page.locator('table thead th');
   try { await headers.first().waitFor({ state: 'visible', timeout: 5_000 }); }
@@ -168,7 +215,7 @@ export async function openBitPanelSession(page, config, { storedSession = Boolea
     const baseUrl = readBaseUrl(config);
     if (new URL(loginUrl).origin !== baseUrl) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
     const listUrl = `${baseUrl}/list`;
-    await page.goto(listUrl, { waitUntil: 'domcontentloaded' });
+    await navigateBitPanelEntry(page, listUrl, baseUrl);
     const loginRequired = async () => {
       if (new URL(page.url()).origin !== baseUrl) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
       if (new URL(page.url()).pathname.includes('/login')) return true;
@@ -178,10 +225,13 @@ export async function openBitPanelSession(page, config, { storedSession = Boolea
       return Boolean(username && password && submit);
     };
     if (!await loginRequired()) {
+      await assertRootEntryDoesNotRequireHuman(page, baseUrl);
       if (page.url() !== listUrl) throw readFailure('BITPANEL_READ_UNAVAILABLE');
       let tableReady = false;
       try { await page.locator('table tbody').waitFor({ state: 'visible' }); tableReady = true; }
       catch { /* A delayed authentication redirect is checked below. */ }
+      assertSupportedBitPanelLayout(page, baseUrl);
+      await assertRootEntryDoesNotRequireHuman(page, baseUrl);
       if (!await loginRequired()) {
         if (!tableReady || page.url() !== listUrl) throw readFailure('BITPANEL_READ_UNAVAILABLE');
         return;
@@ -189,7 +239,7 @@ export async function openBitPanelSession(page, config, { storedSession = Boolea
     }
     // Only an actual login redirect/form allows falling back to configured credentials.
   }
-  await page.goto(loginUrl, { waitUntil: 'domcontentloaded' });
+  await navigateBitPanelEntry(page, loginUrl, readBaseUrl(config));
 
   const username = await firstVisible(page, BITPANEL_LOGIN_SELECTORS.username);
   const password = await firstVisible(page, BITPANEL_LOGIN_SELECTORS.password);
@@ -207,12 +257,14 @@ export async function openBitPanelSession(page, config, { storedSession = Boolea
     throw new Error('O BitPanel exige autenticação humana. Gere e importe uma nova sessão autenticada.');
   }
 
+  await assertLoginCanBeSubmitted(page, submit);
   await username.fill(config.BITPANEL_USERNAME);
   await password.fill(config.BITPANEL_PASSWORD);
   await submit.click();
   await page
     .waitForURL((url) => !url.pathname.includes('/login'), { timeout: 25_000 })
     .catch(() => null);
+  assertSupportedBitPanelLayout(page, readBaseUrl(config));
 
   const loginStillVisible =
     new URL(page.url()).pathname.includes('/login') ||
@@ -269,6 +321,40 @@ async function findListByUsername(page, config, username) {
   if (matches.length > 1 || await next.count() > 1 ||
       (await next.count() === 1 && await next.isEnabled())) throw readFailure('BITPANEL_READ_LINK_UNVERIFIED');
   return matches[0] || null;
+}
+
+const provisionedOwnership = new WeakMap();
+
+// A successful create redirect does not establish the reseller that owns the
+// new account. Re-read the authoritative list row before accessing credentials.
+export async function readProvisionedBitPanelResult(page, config, { listId, username, evidencePath = null } = {}) {
+  if (typeof listId !== 'string' || !/^[1-9]\d{0,19}$/.test(listId) ||
+      typeof username !== 'string' || !username || username.trim() !== username ||
+      username.length > 120 || /[\r\n\x00]/.test(username)) throw readFailure('PROVISIONING_OWNER_UNVERIFIED');
+  const row = await findListByUsername(page, config, username);
+  if (!row || row.id !== listId || row.username !== username || !isGateOneOwner(row.owner))
+    throw readFailure('PROVISIONING_OWNER_UNVERIFIED');
+  const detailsUrl = `${readBaseUrl(config)}/list/view/${listId}`;
+  await page.goto(detailsUrl, { waitUntil: 'domcontentloaded' });
+  if (page.url() !== detailsUrl) throw readFailure('PROVISIONING_OWNER_UNVERIFIED');
+  const details = await captureListDetails(page, { expectedListId: listId, expectedUsername: username });
+  if (!details.expiryDate || parseBitPanelExpiry(row.expiryText) !== details.expiryDate)
+    throw readFailure('PROVISIONING_OWNER_UNVERIFIED');
+  const result = Object.freeze({ operation: 'provision', simulated: false, existing: false,
+    beforeExpiry: null, afterExpiry: details.expiryDate, evidencePath, ...details, owner: row.owner });
+  provisionedOwnership.set(result, Object.freeze({ listId, username, owner: row.owner, afterExpiry: details.expiryDate }));
+  return result;
+}
+
+// Only the same result object returned by the provider read can establish
+// ownership. A queue payload, JSON copy or caller-supplied owner cannot do so.
+export function assertBitPanelProvisioningOwnership(result, expectedUsername) {
+  const observed = result && typeof result === 'object' ? provisionedOwnership.get(result) : null;
+  if (!observed || result.operation !== 'provision' || result.simulated !== false || result.existing !== false ||
+      result.listId !== observed.listId || result.username !== observed.username || result.username !== expectedUsername ||
+      result.owner !== observed.owner || !isGateOneOwner(result.owner) || result.afterExpiry !== observed.afterExpiry)
+    throw readFailure('PROVISIONING_OWNER_UNVERIFIED');
+  return Object.freeze({ verified: true, owner: observed.owner });
 }
 
 function assertRenewalListSource(page, baseUrl) {
@@ -438,7 +524,7 @@ async function tableColumnMap(page) {
     return fallback;
   };
   return {
-    id: find([/^#?id$/, /codigo/], 0),
+    id: find([/^#?id$/, /^#$/, /codigo/], 0),
     owner: find([/proprietario/, /revendedor/, /owner/], 2),
     // O BitPanel separa presenca (Status: Online/Offline) da situacao da
     // assinatura (Estado: Ativa/Expirada). Renovacao usa sempre o Estado.
@@ -515,7 +601,7 @@ async function runWithBrowser(config, task) {
 }
 
 const readFailure = code => Object.assign(new Error(code), { code });
-const readCodes = new Set(['BITPANEL_READ_LINK_UNVERIFIED','BITPANEL_READ_REAUTH_REQUIRED','BITPANEL_READ_UNAVAILABLE','BITPANEL_READ_TIMEOUT']);
+const readCodes = new Set(['BITPANEL_READ_LINK_UNVERIFIED','BITPANEL_READ_REAUTH_REQUIRED','BITPANEL_READ_UNAVAILABLE','BITPANEL_READ_TIMEOUT','BITPANEL_LAYOUT_UNSUPPORTED']);
 
 function readBaseUrl(config) {
   try {
@@ -703,8 +789,9 @@ function statusFromBitPanel(value, expiryDate) {
 export async function testBitPanelConnection(config, { withSession = runWithBrowser } = {}) {
   return withSession(config, async (page) => {
     const baseUrl = readBaseUrl(config);
-    await page.goto(`${baseUrl}/list`, { waitUntil: 'domcontentloaded' });
-    await waitForBitPanelListData(page, baseUrl);
+    await navigateBitPanelEntry(page, `${baseUrl}/list`, baseUrl);
+    if (new URL(page.url()).pathname.includes('/login')) throw humanAuthenticationRequired();
+    await waitForBitPanelListData(page, baseUrl, { waitForNetworkIdle: false });
     return { ok: true, message: 'Login confirmado e lista de clientes encontrada.' };
   });
 }
@@ -1204,7 +1291,7 @@ export async function renewInBitPanel(config, renewal, { withSession = runWithBr
   });
 }
 
-export async function provisionInBitPanel(config, renewal) {
+export async function provisionInBitPanel(config, renewal, { withSession = runWithBrowser } = {}) {
   if (config.BITPANEL_MODE === 'disabled') throw new Error('Automação BitPanel desativada.');
   const username =
     renewal.bitpanel_reference ||
@@ -1222,22 +1309,12 @@ export async function provisionInBitPanel(config, renewal) {
     };
   }
 
-  return runWithBrowser(config, async (page) => {
+  if(typeof config.BITPANEL_BEFORE_PROVISIONING_SUBMIT!=='function')throw readFailure('PROVISIONING_BINDING_UNVERIFIED');
+  if((await config.BITPANEL_BEFORE_PROVISIONING_SUBMIT())?.verified!==true)throw readFailure('PROVISIONING_BINDING_UNVERIFIED');
+  return withSession(config, async (page) => {
     const existing = await findListByUsername(page, config, username);
     if (existing) {
-      await page.goto(`${config.BITPANEL_BASE_URL}/list/view/${existing.id}`, {
-        waitUntil: 'domcontentloaded'
-      });
-      const details = await captureListDetails(page);
-      return {
-        operation: 'provision',
-        simulated: false,
-        existing: true,
-        beforeExpiry: null,
-        afterExpiry: details.expiryDate,
-        evidencePath: null,
-        ...details
-      };
+      throw readFailure('PROVISIONING_EXISTING_USERNAME_REQUIRES_REVIEW');
     }
 
     const createButton = page.locator('main button.v-btn--fixed.v-btn--fab');
@@ -1285,19 +1362,12 @@ export async function provisionInBitPanel(config, renewal) {
 
     const create = main.getByRole('button', { name: 'Criar', exact: true });
     if ((await create.count()) !== 1) throw new Error('Botão final de cadastro não encontrado.');
+    if((await config.BITPANEL_BEFORE_PROVISIONING_SUBMIT())?.verified!==true)throw readFailure('PROVISIONING_BINDING_UNVERIFIED');
     await Promise.all([
       page.waitForURL(/\/list\/view\/\d+/, { timeout: 30_000 }),
       create.click()
     ]);
-    const details = await captureListDetails(page);
-    return {
-      operation: 'provision',
-      simulated: false,
-      existing: false,
-      beforeExpiry: null,
-      afterExpiry: details.expiryDate,
-      evidencePath,
-      ...details
-    };
+    const details = await captureListDetails(page, { expectedUsername: username, includePassword: false });
+    return readProvisionedBitPanelResult(page, config, { listId: details.listId, username, evidencePath });
   });
 }

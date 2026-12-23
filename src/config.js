@@ -56,8 +56,9 @@ const schema = z.object({
   // This is intentionally independent from Meta Cloud API credentials.
   GATE_ONE_BOT_SECRET: z.string().min(24).optional(),
   // Delivery configuration for the separately deployed WhatsApp QR service.
-  // The service owns the WhatsApp session; Gate One only sends it safe notices.
+  // The QR service owns the session; administrative connection uses a separate server-only token.
   GATE_ONE_WHATSAPP_QR_URL: optionalUrl,
+  GATE_ONE_WHATSAPP_ADMIN_TOKEN: z.string().min(24).max(8192).optional(),
   GATE_ONE_WHATSAPP_NOTIFY_SECRET: z.string().min(24).optional(),
   GATE_ONE_OWNER_WHATSAPP: z.string().optional(),
   TELEGRAM_CONTENT_URL: z.string().url().default('https://bit.ly/telebit2'),
@@ -69,7 +70,11 @@ const schema = z.object({
   AI_WHATSAPP_ENABLED: bool(false),
   AI_GROWTH_ENABLED: bool(false),
   INSTAGRAM_PUBLISHING_ENABLED: bool(false),
+  INSTAGRAM_INSIGHTS_ENABLED: bool(false),
+  AI_INSTAGRAM_CAMPAIGNS_ENABLED: bool(false),
   INSTAGRAM_ACCOUNT_ID: z.string().optional(),
+  INSTAGRAM_APP_ID: z.preprocess(value => typeof value === 'string' && !value.trim() ? undefined : value,
+    z.string().trim().regex(/^[1-9]\d{0,30}$/).optional()),
   INSTAGRAM_ACCESS_TOKEN: z.string().optional(),
   INSTAGRAM_GRAPH_VERSION: z.string().default('v27.0'),
   INSTAGRAM_LOGIN_TYPE: z.enum(['instagram', 'facebook']).default('instagram'),
@@ -85,6 +90,12 @@ const schema = z.object({
     .default('Full HD + H265 + HD + SD + VOD + Adulto'),
   BITPANEL_DEFAULT_CONNECTIONS: z.coerce.number().int().min(1).max(10).default(1),
   BITPANEL_HEADLESS: bool(true),
+  BITPANEL_WATCH_ENABLED: bool(false),
+  BITPANEL_WATCH_ADMIN_REPORT_ID: z.string().uuid().optional(),
+  BITPANEL_WATCH_ADMIN_PROTOCOL: z.string().regex(/^\d{1,30}$/).optional(),
+  BITPANEL_WATCH_SELLER_REQUEST_ID: z.string().uuid().optional(),
+  BITPANEL_WATCH_SELLER_PROTOCOL: z.string().regex(/^\d{1,30}$/).optional(),
+  BITPANEL_WATCH_SELLER_NAME: z.string().min(1).max(120).regex(/^[^\r\n\x00<>]+$/).optional(),
   ARTIFACTS_DIR: z.string().default('/app/artifacts')
 });
 

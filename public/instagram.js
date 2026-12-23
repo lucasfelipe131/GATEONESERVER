@@ -1,3 +1,5 @@
+import { createInstagramInsights } from './instagram-insights.js';
+
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'})[c]);
 const statuses = {DRAFT:'Rascunho',QUEUED:'Agendada',CREATING:'Preparando imagem',PROCESSING:'Imagem em processamento',PUBLISHING:'Publicação em verificação',
   PUBLISHED:'Publicada',CANCELLED:'Cancelada',FAILED:'Não publicada',REVIEW:'Requer conferência'};
@@ -7,6 +9,16 @@ const safeImage = value => {try {const url=new URL(value);return url.protocol===
 export function createInstagram({ api, document = globalThis.document, canRead, canManage, toast = () => {} }) {
   const find = id => document.getElementById(id);
   let currentPreview = null, busy = false, version = 0;
+  const insights = createInstagramInsights({api,document,canRead,canManage,toast,onDraft: recommendation => {
+    resetPreview();
+    find('instagramName').value = recommendation.goal === 'RENEWAL' ? 'Relacionamento e renovação · rascunho da IA' : 'Aquisição de clientes · rascunho da IA';
+    find('instagramCaption').value = recommendation.caption;
+    find('instagramImage').value = '';
+    find('instagramAlt').value = '';
+    find('instagramAiImage').checked = false;
+    find('instagramAiNotice').textContent = 'Sugestão baseada nos dados consultados. Escolha uma imagem, confira a oferta e escreva a descrição acessível antes de salvar o rascunho.';
+    find('instagramForm').scrollIntoView?.({behavior:'smooth',block:'start'});
+  }});
   function updateAccess() {
     const nav = document.querySelector('[data-page="instagram"]');
     if (nav) nav.hidden = !canRead();
@@ -26,6 +38,7 @@ export function createInstagram({ api, document = globalThis.document, canRead, 
   }
   async function load() {
     if (!canRead()) return;
+    const insightsLoad = insights.load();
     const current = ++version;
     find('instagramError').textContent = '';
     try {
@@ -36,14 +49,15 @@ export function createInstagram({ api, document = globalThis.document, canRead, 
         : 'Publicação aguardando configuração ou liberação. Para salvar rascunhos, cadastre também o domínio público das imagens nas Configurações.';
       renderList(data.items || data.posts || []);
     } catch (error) { if(current===version) {find('instagramError').textContent=error.message;find('instagramStatus').textContent='Não foi possível consultar o calendário.';} }
+    await insightsLoad;
   }
   async function act(operation) {
     if (busy || !canManage()) return;
     busy = true; find('instagramError').textContent = '';
-    document.querySelectorAll('[data-page-panel="instagram"] button').forEach(node=>node.disabled=true);
+    document.querySelectorAll('[data-page-panel="instagram"] button').forEach(node=>{if(!node.closest('.social-insights-panel'))node.disabled=true;});
     try { await operation(); }
     catch (error) { find('instagramError').textContent = error.message; }
-    finally { busy=false;document.querySelectorAll('[data-page-panel="instagram"] button').forEach(node=>node.disabled=false);find('instagramApprove').disabled=!currentPreview?.ready||!find('instagramApproved').checked; }
+    finally { busy=false;document.querySelectorAll('[data-page-panel="instagram"] button').forEach(node=>{if(!node.closest('.social-insights-panel'))node.disabled=false;});find('instagramApprove').disabled=!currentPreview?.ready||!find('instagramApproved').checked; }
   }
   find('instagramRefresh')?.addEventListener('click', () => { void load(); });
   find('instagramForm')?.addEventListener('submit', event => {
