@@ -323,6 +323,40 @@ async function findListByUsername(page, config, username) {
   return matches[0] || null;
 }
 
+const provisionedOwnership = new WeakMap();
+
+// A successful create redirect does not establish the reseller that owns the
+// new account. Re-read the authoritative list row before accessing credentials.
+export async function readProvisionedBitPanelResult(page, config, { listId, username, evidencePath = null } = {}) {
+  if (typeof listId !== 'string' || !/^[1-9]\d{0,19}$/.test(listId) ||
+      typeof username !== 'string' || !username || username.trim() !== username ||
+      username.length > 120 || /[\r\n\x00]/.test(username)) throw readFailure('PROVISIONING_OWNER_UNVERIFIED');
+  const row = await findListByUsername(page, config, username);
+  if (!row || row.id !== listId || row.username !== username || !isGateOneOwner(row.owner))
+    throw readFailure('PROVISIONING_OWNER_UNVERIFIED');
+  const detailsUrl = `${readBaseUrl(config)}/list/view/${listId}`;
+  await page.goto(detailsUrl, { waitUntil: 'domcontentloaded' });
+  if (page.url() !== detailsUrl) throw readFailure('PROVISIONING_OWNER_UNVERIFIED');
+  const details = await captureListDetails(page, { expectedListId: listId, expectedUsername: username });
+  if (!details.expiryDate || parseBitPanelExpiry(row.expiryText) !== details.expiryDate)
+    throw readFailure('PROVISIONING_OWNER_UNVERIFIED');
+  const result = Object.freeze({ operation: 'provision', simulated: false, existing: false,
+    beforeExpiry: null, afterExpiry: details.expiryDate, evidencePath, ...details, owner: row.owner });
+  provisionedOwnership.set(result, Object.freeze({ listId, username, owner: row.owner, afterExpiry: details.expiryDate }));
+  return result;
+}
+
+// Only the same result object returned by the provider read can establish
+// ownership. A queue payload, JSON copy or caller-supplied owner cannot do so.
+export function assertBitPanelProvisioningOwnership(result, expectedUsername) {
+  const observed = result && typeof result === 'object' ? provisionedOwnership.get(result) : null;
+  if (!observed || result.operation !== 'provision' || result.simulated !== false || result.existing !== false ||
+      result.listId !== observed.listId || result.username !== observed.username || result.username !== expectedUsername ||
+      result.owner !== observed.owner || !isGateOneOwner(result.owner) || result.afterExpiry !== observed.afterExpiry)
+    throw readFailure('PROVISIONING_OWNER_UNVERIFIED');
+  return Object.freeze({ verified: true, owner: observed.owner });
+}
+
 function assertRenewalListSource(page, baseUrl) {
   if (page.url() === `${baseUrl}/list`) return;
   let current;
@@ -490,7 +524,7 @@ async function tableColumnMap(page) {
     return fallback;
   };
   return {
-    id: find([/^#?id$/, /codigo/], 0),
+    id: find([/^#?id$/, /^#$/, /codigo/], 0),
     owner: find([/proprietario/, /revendedor/, /owner/], 2),
     // O BitPanel separa presenca (Status: Online/Offline) da situacao da
     // assinatura (Estado: Ativa/Expirada). Renovacao usa sempre o Estado.
@@ -1333,15 +1367,7 @@ export async function provisionInBitPanel(config, renewal, { withSession = runWi
       page.waitForURL(/\/list\/view\/\d+/, { timeout: 30_000 }),
       create.click()
     ]);
-    const details = await captureListDetails(page, { expectedUsername: username });
-    return {
-      operation: 'provision',
-      simulated: false,
-      existing: false,
-      beforeExpiry: null,
-      afterExpiry: details.expiryDate,
-      evidencePath,
-      ...details
-    };
+    const details = await captureListDetails(page, { expectedUsername: username, includePassword: false });
+    return readProvisionedBitPanelResult(page, config, { listId: details.listId, username, evidencePath });
   });
 }

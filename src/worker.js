@@ -21,6 +21,7 @@ import {
   sendText
 } from './integrations/whatsapp.js';
 import {
+  assertBitPanelProvisioningOwnership,
   bitPanelOperationFor,
   buildBitPanelUsername,
   isGateOneOwner,
@@ -399,6 +400,8 @@ async function processRenewal(job) {
     if(claim.automatic&&outcome.simulated!==false) throw new Error('AUTO_RENEWAL_LIVE_RESULT_REQUIRED');
     if(operation==='provision'&&!outcome.simulated&&(outcome.existing||outcome.username!==renewal.bitpanel_reference||
         typeof outcome.listId!=='string'||!/^[1-9]\d{0,19}$/.test(outcome.listId)))throw new Error('PROVISIONING_RESULT_REQUIRES_REVIEW');
+    const provisioningOwnership=operation==='provision'&&!outcome.simulated
+      ? assertBitPanelProvisioningOwnership(outcome,renewal.bitpanel_reference) : null;
     if(!outcome.simulated && outcome.afterExpiry!==renewal.expected_expiration) throw new Error('RENEWAL_PROVIDER_EXPIRATION_MISMATCH');
     const renewedUntil = await db.transaction(async (client) => {
       if(operation==='renew')await verifyRenewalExecutionBinding(db,bindingProof,{client});
@@ -456,11 +459,11 @@ async function processRenewal(job) {
                   bitpanel_reference = COALESCE($2, bitpanel_reference),
                   access_password_encrypted = COALESCE($4, access_password_encrypted),
                   bitpanel_owner = CASE
-                    WHEN $3 = 'provision' THEN 'Gate One Pro Server'
+                    WHEN $3 = 'provision' THEN $5
                     ELSE bitpanel_owner
                   END,
                   automation_eligible = CASE
-                    WHEN $3 = 'provision' THEN true
+                    WHEN $3 = 'provision' THEN $6
                     ELSE automation_eligible
                   END,
                   updated_at = now()
@@ -469,7 +472,9 @@ async function processRenewal(job) {
             renewal.customer_id,
             outcome.username || renewal.bitpanel_reference,
             operation,
-            encryptedAccessPassword
+            encryptedAccessPassword,
+            provisioningOwnership?.owner ?? null,
+            provisioningOwnership?.verified === true
           ]
         );
         await client.query(
