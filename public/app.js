@@ -411,9 +411,9 @@ function automationReadiness(settingsResult) {
     },
     {
       ready: settings.bitpanel_mode === 'live' && Boolean(integrations.bitpanel),
-      label: 'BitPanel conectado',
+      label: 'BitPanel em modo real',
       note: settings.bitpanel_mode === 'live' && integrations.bitpanel
-        ? 'Cadastro e renovação estão no modo real.'
+        ? 'Modo real configurado. Cada operação ainda depende do vínculo e do resultado verificados no BitPanel.'
         : 'Teste a conexão e ative o modo real.'
     },
     {

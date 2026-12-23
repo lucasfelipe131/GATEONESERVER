@@ -2772,8 +2772,8 @@ app.put('/api/admin/settings', {
     throw error;
   }
   if(body.bitpanel_mode==='live'||body.renewal_requires_approval===false) {
-    try {await testBitPanelConnection(runtimeConfig);} catch {
-      throw Object.assign(new Error('O BitPanel não confirmou o acesso. Atualize a sessão autenticada antes de ativar a renovação real.'),{statusCode:409});
+    try {await testBitPanelConnection(runtimeConfig);} catch (error) {
+      throw Object.assign(new Error(safeBitPanelSyncError(error)),{statusCode:409});
     }
   }
   for (const [key, value] of Object.entries(body)) {
