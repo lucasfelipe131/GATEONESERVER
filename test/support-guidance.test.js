@@ -37,18 +37,22 @@ function runtime({ repository = new InMemoryConversationAgentRepository(), profi
 test('guided support asks for device/app, gives concrete checks, resumes after restart and hands off unresolved context', async () => {
   let bot = runtime();
   let r = await bot.turn('sem sinal', 'begin'); assert.equal(r.conversation_state, 'support_device'); assert.match(r.response_text, /marca\/modelo/);
+  assert.match(r.response_text,/https:\/\/bitplatform\.vip\/#diagnostico/);
   assert.equal((await bot.turn('sem sinal', 'begin')).duplicate, true);
   r = await bot.turn('TV Samsung'); assert.equal(r.conversation_state, 'support_application');
+  assert.doesNotMatch(r.response_text,/bitplatform/);
   r = await bot.turn('Smart One'); assert.equal(r.conversation_state, 'support_scope');
   const repo = bot.repository;
   bot = runtime({ repository: repo });
   r = await bot.turn('1', 'after-restart'); assert.equal(r.conversation_state, 'support_result');
+  assert.match(r.response_text,/https:\/\/bitplatform\.vip\/#diagnostico/);
   assert.match(r.response_text, /TV Samsung.*YouTube/); assert.match(r.response_text, /Smart One/);
   assert.equal(validateConversationResponse(r.response_text, r.response_facts).allowed, true);
   r = await bot.turn('não funcionou'); assert.equal(r.outcome, 'HANDOFF_CREATED'); assert.ok(r.response_facts.handoff_id);
   const h = await repo.activeHandoff('support:test', customerId); assert.match(h.summary, /TV Samsung.*Smart One.*ALL/);
   assert.equal(bot.counts().mutations, 0);
   r = await bot.turn('oi'); assert.equal(r.outcome, 'HANDOFF_PENDING');
+  assert.doesNotMatch(r.response_text,/bitplatform/);
 });
 
 test('own registered profile avoids asking again; customer-reported recovery is never a verified resolution', async () => {

@@ -1,4 +1,5 @@
 import { getClientHelpApps } from './client-help-catalog.js';
+import { getBitPlatformHelp } from './bitplatform-help.js';
 
 const VERIFIED_AT = '2026-10-12T03:00:00.000Z';
 const HOUR = 3_600_000;
@@ -240,5 +241,5 @@ export function buildCustomerHelp({ catalog = {}, telegramSync = {}, posts = [],
   }) : [];
   telegram.posts = [...providerPosts(catalog, today), ...publicPosts]
     .sort((a, b) => new Date(b.publishedAt) - new Date(a.publishedAt)).slice(0, 40);
-  return { updatedAt: today.toISOString(), guides, dns, telegram };
+  return { updatedAt: today.toISOString(), guides, dns, telegram, externalHelp:getBitPlatformHelp({now:today}) };
 }

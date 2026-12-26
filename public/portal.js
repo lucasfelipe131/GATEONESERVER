@@ -4,6 +4,8 @@ const date=value=>{if(!value)return '—';const parsed=new Date(/^\d{4}-\d{2}-\d
 const paymentLabels={CREATED:'Aguardando pagamento',PENDING:'Aguardando pagamento',CONFIRMED:'Pagamento confirmado',FAILED:'Pagamento não aprovado',EXPIRED:'Cobrança expirada',CANCELLED:'Cobrança cancelada',REFUNDED:'Pagamento devolvido'};
 const initialTab=({guias:'guides',avisos:'notices',novidades:'news',pagamentos:'payments'})[new URLSearchParams(location.search).get('aba')]||null;
 const officialHosts=['samsung.com','samsungapps.com','lg.com','lgappstv.com','roku.com','play.google.com','apps.apple.com','smartone-iptv.com','ss-iptv.com','smarterspro.com','iboplayer.com','bitplatform.vip','bitpanel.vip','t.me','youtube.com','youtu.be','youtube-nocookie.com'];
+const bitHelpDevices=[['samsung','Samsung'],['lg','LG'],['roku','Roku'],['tvbox','TV Box'],['fire','Fire TV'],['android','Android'],['apple','Apple'],['pc','PC'],['web','Navegador'],['stb','STB']];
+const bitHelpHashes=new Set(['','#inicio','#conectar','#duvidas','#diagnostico',...bitHelpDevices.map(([id])=>`#${id}`)]);
 let account=null,access=null,help=null,selectedDevice='all',selectedPlan=null,paymentRequestId=null,refreshTimer,paymentInFlight=false,passwordTimer,passwordVisible=false,passwordLoading=false,passwordRequest=0,supportRequest=0,supportInFlight=false,supportController=null;
 function element(tag,text,className) { const node=document.createElement(tag); if(text!==undefined) node.textContent=text; if(className) node.className=className; return node; }
 function showMessage(text,error=false) { $('#message').textContent=text; $('#message').className=`message ${error?'error':'success'}`; }
@@ -13,8 +15,28 @@ function showTab(id) {if(!document.querySelector(`#${id}.tab-panel`))return;hide
 function whatsappLink(base,text) { try { const url=new URL(base); if(url.protocol!=='https:' || url.hostname!=='wa.me')return null; url.searchParams.set('text',text); return url.href; } catch {return null;} }
 function setHelp(node,base,text) { const link=whatsappLink(base,text); node.hidden=!link; if(link){node.href=link;node.target='_blank';node.rel='noreferrer';} }
 function safeCheckout(value) { try { const url=new URL(value); return url.protocol==='https:' && !url.username && !url.password && ['www.mercadopago.com.br','mercadopago.com.br','www.mercadopago.com','mercadopago.com'].includes(url.hostname); } catch{return false;} }
-function safeContentUrl(value,{telegramOnly=false,bitpanelPublicationOnly=false}={}) {try{const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password||url.hash||[...url.searchParams.keys()].some(key=>/user|pass|token|secret|auth|key|playlist/i.test(key)))return null;const allowed=telegramOnly?['t.me']:bitpanelPublicationOnly?['bitpanel.vip']:officialHosts;if(bitpanelPublicationOnly&&(url.search||!/^\/(notices|news)\/?$/.test(url.pathname)))return null;return allowed.some(host=>url.hostname===host||url.hostname.endsWith(`.${host}`))?url.href:null;}catch{return null;}}
+function safeBitHelpUrl(value) {try{if(typeof value!=='string'||value.length>180||/[\s\\\u0000-\u001f]/.test(value))return null;const url=new URL(value);return url.protocol==='https:'&&url.hostname==='bitplatform.vip'&&!url.port&&!url.username&&!url.password&&url.pathname==='/'&&!url.href.includes('?')&&bitHelpHashes.has(url.hash)?url.href:null;}catch{return null;}}
+function safeContentUrl(value,{telegramOnly=false,bitpanelPublicationOnly=false}={}) {try{const url=new URL(value);if(url.hostname==='bitplatform.vip'||url.hostname.endsWith('.bitplatform.vip'))return telegramOnly||bitpanelPublicationOnly?null:safeBitHelpUrl(value);if(url.protocol!=='https:'||url.username||url.password||url.hash||[...url.searchParams.keys()].some(key=>/user|pass|token|secret|auth|key|playlist/i.test(key)))return null;const allowed=telegramOnly?['t.me']:bitpanelPublicationOnly?['bitpanel.vip']:officialHosts;if(bitpanelPublicationOnly&&(url.search||!/^\/(notices|news)\/?$/.test(url.pathname)))return null;return allowed.some(host=>url.hostname===host||url.hostname.endsWith(`.${host}`))?url.href:null;}catch{return null;}}
 function contentLink(label,value,className='text-link',options) {const url=safeContentUrl(value,options);if(!url)return null;const link=element('a',label,className);link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.referrerPolicy='no-referrer';return link;}
+function externalHelpData() {
+  const data=help?.externalHelp,reviewedAt=typeof data?.verifiedAt==='string'?new Date(data.verifiedAt):null;
+  const trusted=data?.provider==='BIT Apps'&&safeBitHelpUrl(data.sourceUrl)==='https://bitplatform.vip/'&&reviewedAt&&!Number.isNaN(reviewedAt.getTime())&&reviewedAt.getTime()<=Date.now();
+  const steps=value=>Array.isArray(value)?value.filter(step=>typeof step==='string'&&step.trim()).slice(0,4).map(step=>step.trim().slice(0,400)):[];
+  const guides=bitHelpDevices.map(([id,device])=>{const reviewed=trusted&&Array.isArray(data.guides)?data.guides.find(guide=>guide?.id===id&&safeBitHelpUrl(guide.url)===`https://bitplatform.vip/#${id}`):null;return{id,device,url:`https://bitplatform.vip/#${id}`,steps:steps(reviewed?.steps)};});
+  const diagnostic=trusted&&safeBitHelpUrl(data.troubleshooting?.url)==='https://bitplatform.vip/#diagnostico'?data.troubleshooting:null;
+  return{guides,steps:steps(diagnostic?.steps),verifiedAt:trusted?data.verifiedAt:null};
+}
+function renderExternalHelp(container,{entry=false}={}) {
+  const data=externalHelpData(),selected=!entry&&selectedDevice!=='all'?data.guides.find(guide=>guide.id===selectedDevice.toLowerCase()):null;
+  container.replaceChildren();container.append(element('span','AJUDA PARA ASSISTIR','eyebrow'));
+  const heading=element('h2','Ajuda para instalar ou voltar a assistir');heading.id=`${container.id}Title`;container.append(heading,element('p',selected?`Veja o guia para ${selected.device} ou confira o que fazer quando estiver travando.`:'Escolha seu aparelho ou veja o que conferir quando estiver travando.'));
+  const actions=element('div',undefined,'external-help-actions');actions.append(contentLink(selected?`Abrir guia ${selected.device}`:'Instalar no meu aparelho',selected?.url||'https://bitplatform.vip/#inicio','primary'),contentLink('Está travando?','https://bitplatform.vip/#diagnostico','quiet'));container.append(actions);
+  if(selected?.steps.length){const steps=element('ol',undefined,'guide-steps external-help-steps');for(const step of selected.steps)steps.append(element('li',step));container.append(steps);}
+  const devices=element('details',undefined,'external-help-devices');devices.append(element('summary','Escolher outro aparelho'));
+  const links=element('div',undefined,'external-help-device-links');for(const guide of data.guides){const link=contentLink(guide.device,guide.url,'quiet');if(selected?.id===guide.id){link.classList.add('selected');link.setAttribute('aria-current','true');}links.append(link);}devices.append(links);container.append(devices);
+  if(!entry&&data.steps.length){const diagnostic=element('details',undefined,'external-help-diagnostic');diagnostic.append(element('summary','Travou? Veja o que conferir primeiro'));const steps=element('ol',undefined,'guide-steps');for(const step of data.steps)steps.append(element('li',step));diagnostic.append(steps);container.append(diagnostic);}
+  container.append(element('p',`Guias públicos BIT Apps${data.verifiedAt?` · Conferidos em ${date(data.verifiedAt)}`:''}. Seus dados de acesso ficam na sua área do cliente.`,'source-note'));
+}
 async function api(path,options={}) {
   const response=await fetch(`/api/portal/${path}`,{credentials:'same-origin',...options,headers:{'Content-Type':'application/json',...(account?.csrf_token?{'X-Portal-CSRF':account.csrf_token}:{}),...options.headers}});
   const body=await response.json();
@@ -73,6 +95,7 @@ function renderAppGuide(app,device) {
 }
 function renderGuides() {
   hidePassword();
+  renderExternalHelp($('#bitAppsHelp'));
   const list=$('#installationGuides');list.replaceChildren();
   const guides=(Array.isArray(help?.guides)?help.guides:[]).filter(guide=>selectedDevice==='all'||String(guide.device).toLowerCase()===selectedDevice.toLowerCase());
   $('#helpStatus').textContent=help?.updatedAt?`Última atualização dos guias: ${date(help.updatedAt)}`:'Os guias ainda aguardam atualização e conferência da equipe.';
@@ -182,7 +205,7 @@ function renderPayments() {
 }
 function selectPlan(code) {if(selectedPlan?.code!==code || !paymentRequestId)paymentRequestId=crypto.randomUUID();selectedPlan=account.plans.find(plan=>plan.code===code);document.querySelectorAll('[data-plan]').forEach(node=>node.classList.toggle('selected',node.dataset.plan===code));$('#selectedPlan').hidden=false;$('#selectedPlan').textContent=`Você escolheu ${selectedPlan.name} por ${money(selectedPlan.price_cents)}. Confirme para gerar o link seguro do Mercado Pago.`;$('#createPayment').disabled=paymentInFlight;$('#createPayment').textContent=`Gerar cobrança de ${money(selectedPlan.price_cents)}`;}
 function renderAccount(fillProfile=true) {
-  $('#entry').hidden=true;$('#account').hidden=false;$('#logout').hidden=false;
+  $('#entry').hidden=true;$('#entryGuides').hidden=true;$('#account').hidden=false;$('#logout').hidden=false;
   $('#greeting').textContent=account.name?`Olá, ${account.name.trim().split(/\s+/)[0]}!`:'Bem-vindo à sua área!';$('#introText').textContent='Seu acesso, instalação na TV, pagamentos e novidades. Tudo conectado ao WhatsApp.';
   $('#plan').textContent=account.plan_name||'Vamos preparar seu acesso';$('#price').textContent=account.price_cents?`${money(account.price_cents)} por ciclo`:'Cadastro em andamento';$('#expiry').textContent=date(account.expires_on);$('#subscriptionStatus').textContent=({active:'Ativo',late:'Em atraso',suspended:'Suspenso',cancelled:'Cancelado',lead:'Novo cadastro'})[account.status]||'Em acompanhamento';
   renderAccess();
@@ -193,7 +216,7 @@ function renderAccount(fillProfile=true) {
   renderPayments();
 }
 async function refresh(fillProfile=false) {account=await api('me');renderAccount(fillProfile);}
-async function showEntry(error) {clearInterval(refreshTimer);access=null;help=null;hidePassword();clearSupport();account=null;renderAccess();renderGuides();$('#account').hidden=true;$('#entry').hidden=false;$('#logout').hidden=true;if(error)showMessage(error,true);const notice=await api('privacy').catch(()=>null);setHelp($('#entryWhatsapp'),notice?.whatsapp_url,'PORTAL');}
+async function showEntry(error) {clearInterval(refreshTimer);access=null;help=null;hidePassword();clearSupport();account=null;renderAccess();renderGuides();renderExternalHelp($('#entryGuides'),{entry:true});$('#account').hidden=true;$('#entry').hidden=false;$('#entryGuides').hidden=false;$('#logout').hidden=true;if(error)showMessage(error,true);const notice=await api('privacy').catch(()=>null);setHelp($('#entryWhatsapp'),notice?.whatsapp_url,'PORTAL');}
 document.querySelectorAll('[data-tab]').forEach(node=>node.addEventListener('click',()=>showTab(node.dataset.tab)));
 $('#renewalPlans').addEventListener('click',event=>{const button=event.target.closest('[data-plan]');if(button)selectPlan(button.dataset.plan);});
 $('#createPayment').addEventListener('click',async()=>{if(!selectedPlan || paymentInFlight)return;paymentInFlight=true;const button=$('#createPayment');button.disabled=true;showMessage('Preparando sua cobrança…');try {const payment=await api('me/payments',{method:'POST',body:JSON.stringify({planCode:selectedPlan.code,requestId:paymentRequestId})});if(!safeCheckout(payment.checkoutUrl))throw new Error('O link precisa ser conferido pela equipe.');location.assign(payment.checkoutUrl);} catch(error){showMessage(error.message,true);paymentInFlight=false;await refresh().catch(()=>{});button.disabled=!selectedPlan;}});
@@ -208,4 +231,5 @@ $('#withdraw').addEventListener('click',async()=>{try{await api('me/privacy/with
 document.querySelectorAll('[data-privacy]').forEach(button=>button.addEventListener('click',async()=>{button.disabled=true;try{await api('me/privacy/requests',{method:'POST',body:JSON.stringify({type:button.dataset.privacy,requestId:crypto.randomUUID()})});await refresh();showMessage('Seu pedido foi registrado para a equipe. Você pode acompanhar por aqui e pelo WhatsApp.');}catch(error){showMessage(error.message,true);}finally{button.disabled=false;}}));
 $('#logout').addEventListener('click',async()=>{hidePassword();clearSupport();try{await api('logout',{method:'POST',body:'{}'});await showEntry();showMessage('Você saiu da sua conta.');}catch(error){showMessage(error.message,true);}});
 async function start() {const fragment=location.hash.slice(1),legacy=location.pathname.startsWith('/cliente/')?location.pathname.split('/').pop():null;const token=fragment||legacy;if(token)history.replaceState(null,'','/cliente');try{if(token)await api('session',{method:'POST',body:JSON.stringify({token})});await refresh(true);await loadCustomerHelp();if(initialTab)showTab(initialTab);else if(!account.name || !account.privacy.acknowledgedAt)showTab('profile');refreshTimer=setInterval(()=>{if(document.visibilityState==='visible')refresh().catch(error=>{if(error.status===401)showEntry(error.message);});},30000);}catch(error){await showEntry(token?error.message:null);}}
+renderExternalHelp($('#entryGuides'),{entry:true});
 start();

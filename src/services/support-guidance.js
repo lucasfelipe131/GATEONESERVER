@@ -1,5 +1,6 @@
 import { mergeResponseFacts } from '../core/conversation-responses.js';
 import { detectCustomerIssue } from './customer-memory.js';
+import { bitPlatformSupportReference } from './bitplatform-help.js';
 
 const normalize = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
 const field = value => String(value || '').replace(/[\r\n]/g, ' ').trim().slice(0, 100);
@@ -80,6 +81,10 @@ export class GuidedSupportAgent {
         if (expires && ['late','expired','suspended'].includes(status)) reply += ' Seu cadastro também indica uma pendência na assinatura. As verificações acima não renovam o acesso; envie VENCIMENTO ou ATENDENTE para conferir.';
         reply += '\n\nDepois dessas verificações, ficou funcionando? Responda SIM ou NÃO.';
       }
+    }
+    if (!continuing || step === 'support_result' && prior?.conversation_state !== 'support_result') {
+      const reference=bitPlatformSupportReference(session);
+      if (reference) reply += `\n\n${reference}`;
     }
     return { facts: mergeResponseFacts(facts, { ...supportFacts, support_reply: reply }), outcome: 'SUPPORT_GUIDANCE',
       autonomous: true, eligible: false, conversationState: step };

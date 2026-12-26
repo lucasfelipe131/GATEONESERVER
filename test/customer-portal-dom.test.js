@@ -111,6 +111,75 @@ test('anonymous entry does not fetch access, help or service password',async()=>
   try{assert.equal(p.$('#entry').hidden,false);assert.equal(p.requests.some(r=>r.url.includes('/me/access')||r.url.endsWith('/me/help')),false);assert.equal(p.$('#account').hidden,true);}finally{p.close();}
 });
 
+test('public installation help works before login without account or external requests',async()=>{
+  const p=await portal({respond:async path=>path.endsWith('/me')?{status:401,body:{error:'Entre pelo WhatsApp'}}:null});
+  try{
+    assert.equal(p.$('#entryGuides').hidden,false);assert.equal(p.$('#account').hidden,true);
+    assert.match(p.$('#entryGuides h2').textContent,/instalar ou voltar a assistir/);
+    const actions=[...p.window.document.querySelectorAll('#entryGuides .external-help-actions a')];
+    assert.deepEqual(actions.map(link=>link.href),['https://bitplatform.vip/#inicio','https://bitplatform.vip/#diagnostico']);
+    assert.equal(p.window.document.querySelectorAll('#entryGuides .external-help-device-links a').length,10);
+    for(const link of p.window.document.querySelectorAll('#entryGuides a')){assert.equal(link.target,'_blank');assert.equal(link.rel,'noopener noreferrer');assert.equal(link.referrerPolicy,'no-referrer');assert.equal(new URL(link.href).search,'');}
+    assert.equal(p.$('#entryGuides input'),null);assert.equal(p.$('#entryGuides iframe'),null);assert.equal(p.$('#entryGuides script'),null);
+    assert.equal(p.requests.some(request=>/bitplatform|me\/access|me\/help|payments|support\/chat/.test(request.url)),false);
+  }finally{p.close();}
+});
+
+function externalHelpFixture() {
+  return{provider:'BIT Apps',sourceUrl:'https://bitplatform.vip/',verifiedAt:new Date(Date.now()-60000).toISOString(),
+    guides:[{id:'lg',device:'LG',title:'Instalar na LG',url:'https://bitplatform.vip/#lg',steps:['Abra o guia do aplicativo para sua LG.']}],
+    troubleshooting:{title:'Está travando?',url:'https://bitplatform.vip/#diagnostico',steps:['Confira a conexão do aparelho.']}};
+}
+
+test('shared public help follows the TV filter while preserving existing guides and protected access',async()=>{
+  const help=baseHelp();help.externalHelp=externalHelpFixture();help.guides=['Samsung','LG','Roku'].map(device=>({id:device.toLowerCase(),device,title:`Guia existente ${device}`,steps:['Use a loja do seu aparelho.'],apps:[],videos:[]}));
+  const p=await portal({url:'https://portal.example.invalid/cliente?aba=guias',help});
+  try{
+    assert.equal(p.$('#entryGuides').hidden,true);assert.equal(p.window.document.querySelectorAll('#installationGuides .guide-card').length,3);
+    assert.equal(p.window.document.querySelectorAll('#bitAppsHelp .external-help-device-links a').length,10);
+    p.$('[data-device="LG"]').click();assert.equal(p.$('#bitAppsHelp .external-help-actions .primary').href,'https://bitplatform.vip/#lg');
+    assert.match(p.$('#bitAppsHelp').textContent,/Abra o guia do aplicativo para sua LG/);assert.match(p.$('#bitAppsHelp').textContent,/Confira a conexão do aparelho/);
+    assert.equal(p.window.document.querySelectorAll('#installationGuides .guide-card').length,1);assert.match(p.$('#installationGuides h3').textContent,/Guia existente LG/);
+    assert.equal(p.$('#accessPassword').textContent,'••••••••');
+    for(const link of p.window.document.querySelectorAll('a[href*="bitplatform.vip"]')){assert.equal(new URL(link.href).search,'');assert(!link.href.includes('ana-servico'));assert(!link.href.includes('senha'));}
+    assert.equal(p.requests.some(request=>/bitplatform|reveal|payments|support\/chat/.test(request.url)),false);
+    p.$('#logout').click();await settle();assert.equal(p.$('#entryGuides').hidden,false);assert.equal(p.$('#account').hidden,true);
+  }finally{p.close();}
+});
+
+test('assistant links accept only exact BitPlatform public anchors and preserve other host rules',async()=>{
+  const invalid=['https://evil.bitplatform.vip/#samsung','https://bitplatform.vip.evil.invalid/#lg','https://bitplatform.vip/?token=secret#lg',
+    'https://bitplatform.vip/?#lg','https://user:secret@bitplatform.vip/#lg','https://bitplatform.vip:8443/#lg','https://bitplatform.vip/#unknown',
+    'https://bitplatform.vip/private/#lg','https://bitplatform.vip/#%6cg','http://bitplatform.vip/#lg','https://www.samsung.com/br/#samsung'];
+  for(const bad of invalid){
+    const p=await portal({url:'https://portal.example.invalid/cliente?aba=guias',respond:async path=>path.endsWith('/support/chat')?{body:{reply:'Consulte o guia público do seu aparelho.',readOnly:true,sources:[
+      {title:'Guia Samsung',url:'https://bitplatform.vip/#samsung'},
+      {title:'Diagnóstico',url:'https://bitplatform.vip:443/#diagnostico'},
+      {title:'Fabricante',url:'https://www.samsung.com/br/support/'},{title:'Não abrir',url:bad}]}}:null});
+    try{
+      p.$('#supportQuestion').value='Como instalo na TV Samsung?';p.$('#supportForm').dispatchEvent(new p.window.Event('submit',{bubbles:true,cancelable:true}));await settle();
+      const links=[...p.window.document.querySelectorAll('#supportMessages a')];
+      assert.deepEqual(links.map(link=>link.href),['https://bitplatform.vip/#samsung','https://bitplatform.vip/#diagnostico','https://www.samsung.com/br/support/']);
+      for(const link of links){assert.equal(link.rel,'noopener noreferrer');assert.equal(link.referrerPolicy,'no-referrer');}
+      assert.equal(p.requests.some(request=>String(request.url).includes('bitplatform')),false);assert.equal(p.$('#supportMessages iframe'),null);
+    }finally{p.close();}
+  }
+});
+
+test('missing or unverified shared content keeps safe public fallback without using account data',async()=>{
+  for(const externalHelp of [null,{...externalHelpFixture(),sourceUrl:'https://bitplatform.vip/?token=unsafe'},
+    {...externalHelpFixture(),verifiedAt:new Date(Date.now()+86400000).toISOString()}]){
+    const help=baseHelp();help.externalHelp=externalHelp;if(externalHelp)externalHelp.guides[0].steps=['NAO-MOSTRAR-TEXTO-SEM-CONFERENCIA'];
+    const p=await portal({url:'https://portal.example.invalid/cliente?aba=guias',help});
+    try{
+      p.$('[data-device="LG"]').click();assert.equal(p.$('#bitAppsHelp .external-help-actions .primary').href,'https://bitplatform.vip/#lg');
+      assert.equal(p.$('#bitAppsHelp').textContent.includes('NAO-MOSTRAR-TEXTO-SEM-CONFERENCIA'),false);assert.equal(p.$('#bitAppsHelp .source-note').textContent.includes('Conferidos em'),false);
+      assert.equal(p.$('#bitAppsHelp form'),null);assert.equal(p.$('#bitAppsHelp input'),null);assert.equal(p.$('#bitAppsHelp iframe'),null);
+      assert.equal(p.requests.some(request=>/bitplatform|reveal|payments|support\/chat/.test(request.url)),false);
+    }finally{p.close();}
+  }
+});
+
 test('verified private Telegram channel has an honest fallback and the customer opens it explicitly',async()=>{
   const help=baseHelp();help.telegram={channelUrl:'https://t.me/+'+'a'.repeat(24),lastSuccessAt:null,status:'private',posts:[]};
   const p=await portal({help,access:{...baseAccess(),source:'https://bitpanel.vip/lists/verified-list'}});

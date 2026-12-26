@@ -133,6 +133,11 @@ test('own portal AI requires session/CSRF and only shares scrubbed stateless hel
       assert.match(smarters.requirements.join(' '),/senha de acesso e fica visível por 60 segundos/);
       assert.equal(samsung.apps.some(app=>app.name==='Aplicativo sintético'),false);
       const allowedSources=request.body.text.format.schema.properties.sourceIds.items.enum;
+      const bitApps=input.context.externalHelp;
+      assert.equal(bitApps.provider,'BIT Apps');
+      assert.equal(bitApps.guides.find(guide=>guide.device==='Samsung').sourceId,'bitplatform-samsung');
+      assert.match(bitApps.troubleshooting.steps.join(' '),/cabo de rede/);
+      assert.ok(allowedSources.includes('bitplatform-diagnostico'));
       assert.ok(allowedSources.includes(ss.sourceId));assert.ok(allowedSources.includes(smarters.sourceId));
       const serialized=JSON.stringify(request.body);for(const customer of [f.one,f.two])for(const value of Object.values(customer))assert.equal(serialized.includes(value),false,value);
       for(const secret of ['synthetic-provider-password','catalog-password-must-not-forward','old.gatecustomer.com','private-playlist.test'])assert.equal(serialized.includes(secret),false);
@@ -146,6 +151,24 @@ test('own portal AI requires session/CSRF and only shares scrubbed stateless hel
       for(const request of f.captured)for(const customer of [f.one,f.two])for(const value of Object.values(customer))
         assert.equal(JSON.stringify(request.body).includes(value),false,value);
       assert.deepEqual(await f.snapshot(),before);
+    });
+    await t.test('reviewed installation and buffering references use fixed public source links and keep account data local',async()=>{
+      for (const [message,sourceId,expected] of [
+        ['Como instalar na TV Samsung?','bitplatform-samsung','https://bitplatform.vip/#samsung'],
+        ['Meu aplicativo está travando.','bitplatform-diagnostico','https://bitplatform.vip/#diagnostico'],
+        ['Como instalar no iPhone?','bitplatform-apple','https://bitplatform.vip/#apple']
+      ]) {
+        f.setReply({reply:'Confira o guia para seu aparelho. Para travamentos, compare outro canal e a conexão por cabo quando possível.',sourceIds:[sourceId]});
+        const response=await f.app.inject({method:'POST',url:path,headers:f.sessions[0],payload:{message}});
+        assert.equal(response.statusCode,200,response.body);assert.equal(response.json().readOnly,true);
+        assert.equal(response.json().sources[0].url,expected);
+        assert.match(f.captured.at(-1).input.instructions,/não substitua HTTPS por HTTP/);
+        assert.equal(response.body.includes(f.one.password),false);
+      }
+      f.setReply({reply:'Confira o guia.',sourceIds:['https://outside.invalid/?password=foreign-value']});
+      const rejected=await f.app.inject({method:'POST',url:path,headers:f.sessions[0],payload:{message:'Ajuda Samsung'}});
+      assert.deepEqual(rejected.json().sources,[]);assert.match(rejected.json().reply,/Não consegui conferir/);
+      assert.deepEqual(await f.snapshot(),before);assert.equal(network,0);
     });
     await t.test('normal manual instructions about login and password reach the client unchanged',async()=>{
       for(const reply of ['A lista contém login e senha. Copie a URL pelo botão protegido de Meu acesso e use somente no aplicativo oficial.',
